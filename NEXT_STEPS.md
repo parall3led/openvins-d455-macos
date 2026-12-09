@@ -20,7 +20,7 @@ Pick one (or all) of the following when you resume:
 5. Drop the resulting `camchain-imucam.yaml` into `config/rs_d455/kalibr_imucam_chain.yaml`.
 6. Set `init_gravity_max_angle` back to the default `45.0` and re-run — trajectory should hold scale/direction within a few percent.
 
-**Payoff:** VIO error drops from "drifts to −68km in 5 s" to "sub-10cm over 50 m of walking." This is what every published OpenVINS benchmark number depends on.
+**Payoff:** With the shipped extrinsics the filter diverges almost immediately; with device-specific Kalibr output OpenVINS typically holds sub-10 cm absolute error over 50 m of walking on D455-class hardware. Every published OpenVINS benchmark number depends on this step.
 
 ---
 

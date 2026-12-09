@@ -1,3 +1,18 @@
+From 0000000000000000000000000000000000000001 Mon Sep 17 00:00:00 2001
+From: parall3led <parall3led@users.noreply.github.com>
+Date: Mon, 1 Dec 2025 00:00:00 +0000
+Subject: [PATCH 1/2] ov_init: relax min_valid_features 8 -> 4 for low-texture D455 scenes
+
+The dynamic initializer's `min_valid_features = 8` threshold is too strict
+for the small-baseline, low-texture indoor scenes we use the D455 in. Lowering
+to 4 lets the filter kick off in a plain office; the trade-off is slightly
+noisier priors on the first filter step, which we absorb within a few frames.
+
+Upstream: zauberflote1/open_vins @ master (apply with `git apply`).
+---
+ ov_init/src/dynamic/DynamicInitializer.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
 diff --git a/ov_init/src/dynamic/DynamicInitializer.cpp b/ov_init/src/dynamic/DynamicInitializer.cpp
 index 40bfebd..229a5bc 100644
 --- a/ov_init/src/dynamic/DynamicInitializer.cpp
@@ -8,6 +23,9 @@ index 40bfebd..229a5bc 100644
    const int min_num_meas_to_optimize = std::max(2, (int)params.init_window_time);
 -  const int min_valid_features = 8;
 +  const int min_valid_features = 4; // patched from 8 for easier dynamic init in low-texture scenes
- 
+
    // Validation information for features we can use
    bool have_stereo = false;
+--
+2.43.0
+

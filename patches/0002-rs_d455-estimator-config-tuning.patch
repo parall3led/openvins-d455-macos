@@ -1,11 +1,32 @@
+From 0000000000000000000000000000000000000002 Mon Sep 17 00:00:00 2001
+From: parall3led <parall3led@users.noreply.github.com>
+Date: Mon, 1 Dec 2025 00:00:00 +0000
+Subject: [PATCH 2/2] rs_d455: estimator-config tuning for live D455 pipeline
+
+Four knobs that the shipped `config/rs_d455/estimator_config.yaml` doesn't
+expose but that the live D455 pipeline needs:
+
+- `prop_window` / `zupt_prop_window`: propagation chunk size for the 200 Hz
+  IMU stream — leaving these at the default is fine but making them explicit
+  keeps the config diff below readable.
+- `use_gpu`: forces CPU tracker; libmodal-flow isn't in the Docker image.
+- `init_gravity_max_angle`: widens the static-init tilt tolerance from the
+  default to 45°, so a hand-held camera in an upright pose can initialize
+  instead of rejecting the gravity vector as too off-axis.
+
+Upstream: zauberflote1/open_vins @ master (apply with `git apply`).
+---
+ config/rs_d455/estimator_config.yaml | 5 +++++
+ 1 file changed, 5 insertions(+)
+
 diff --git a/config/rs_d455/estimator_config.yaml b/config/rs_d455/estimator_config.yaml
 index 2262953..3b0b5a8 100644
 --- a/config/rs_d455/estimator_config.yaml
 +++ b/config/rs_d455/estimator_config.yaml
 @@ -21,6 +21,10 @@ dt_slam_delay: 1 # delay before initializing (helps with stability from bad init
- 
+
  gravity_mag: 9.81 # magnitude of gravity in this location
- 
+
 +prop_window: 0.10 # propagation chunk window (s) - default 0.10
 +zupt_prop_window: 0.10 # zero-velocity propagation window (s)
 +use_gpu: false # OpenCL/modal-flow tracker (requires libmodal-flow build)
@@ -18,6 +39,9 @@ index 2262953..3b0b5a8 100644
  init_max_disparity: 10.0 # max disparity to consider the platform stationary (dependent on resolution)
  init_max_features: 50 # how many features to track during initialization (saves on computation)
 +init_gravity_max_angle: 45.0 # max tilt (deg) for static initialization to accept gravity alignment
- 
+
  init_dyn_use: false # if dynamic initialization should be used
  init_dyn_mle_opt_calib: false # if we should optimize calibration during intialization (not recommended)
+--
+2.43.0
+

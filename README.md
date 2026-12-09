@@ -1,5 +1,7 @@
 # OpenVINS on Intel RealSense D455 — Apple Silicon macOS
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Companion code for running [OpenVINS](https://github.com/rpng/open_vins) (MSCKF-based
 visual-inertial estimator) live against an **Intel RealSense D455** on an Apple
 Silicon Mac. Builds on the ROS-free fork by [zauberflote1](https://github.com/zauberflote1/open_vins),
@@ -9,8 +11,9 @@ which adds the OVSS sensor-stream protocol and a replay binary.
 
 | Path | What |
 | --- | --- |
-| `d455_ovss_producer/` | **Custom C++ producer** that opens the D455 at the *per-sensor* API (not the pipeline) so IMU stays at its native 200 Hz while video streams independently, then writes an OVSS v1 stream to stdout for `ov_msckf_replay` |
-| `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Runs under QEMU on Apple Silicon or natively on Linux |
+| `d455_ovss_producer/` | **Custom C++ producer** that opens the D455 at the *per-sensor* API (not the pipeline) so IMU stays at its native 200 Hz while video streams independently, then writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Thread-safe accel interpolator guards against first-sample extrapolation and hw-clock wraps; frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
+| `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Trimmed deps (no `libboost-all-dev`), non-root runtime user, `set -eux` on every `RUN` for honest failure modes |
+| `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied |
 | `patches/0001-ov_init-relax-min-valid-features-8-to-4.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes |
 | `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerance, GPU flag) |
 | `NEXT_STEPS.md` | Status notes — what works today, what's still drifting, and the Kalibr-calibration path forward |
@@ -47,22 +50,20 @@ The fix: run the ROS-free OpenVINS replay binary in a **QEMU Ubuntu VM** with D4
 
 ### With Docker (recommended on Linux; works on Mac inside a QEMU Ubuntu VM)
 
+One script stages an upstream `open_vins` checkout, applies both patches, drops
+the producer in under `tools/`, and copies the Dockerfile up to the build root:
+
 ```bash
-# Clone the ROS-free OpenVINS fork alongside this repo
-git clone https://github.com/zauberflote1/open_vins.git
+# Clone this repo, then:
+./scripts/apply.sh                 # clones zauberflote1/open_vins next door
+# or: ./scripts/apply.sh /path/to/existing/open_vins
 
-# Apply the patches
-cd open_vins
-git apply ../openvins-d455-macos/patches/0001-ov_init-relax-min-valid-features-8-to-4.patch
-git apply ../openvins-d455-macos/patches/0002-rs_d455-estimator-config-tuning.patch
-
-# Drop the producer into the tree (it includes <utils/sensor_stream.h> from ov_core)
-cp -r ../openvins-d455-macos/d455_ovss_producer tools/
-
-# Build the container
-cp ../openvins-d455-macos/docker/Dockerfile ../openvins-d455-macos/docker/.dockerignore .
+cd ../open_vins
 docker build -t openvins-d455 .
 ```
+
+`apply.sh` is idempotent — already-applied patches are detected and skipped,
+so re-running after a pull is safe.
 
 ### Native macOS (producer only)
 
@@ -71,10 +72,9 @@ The producer itself builds standalone on macOS against a locally-built
 
 ```bash
 cd d455_ovss_producer
-mkdir build && cd build
-cmake .. -DREALSENSE_DIR=$HOME/realsense_build/librealsense
-make
-./d455_ovss_producer --ir --width 640 --height 480 --fps 30 > stream.ovss
+cmake -S . -B build -DREALSENSE_DIR=$HOME/realsense_build/librealsense
+cmake --build build
+./build/d455_ovss_producer --ir --width 640 --height 480 --fps 30 > stream.ovss
 ```
 
 ## Run

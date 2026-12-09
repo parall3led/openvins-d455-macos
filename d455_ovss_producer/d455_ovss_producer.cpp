@@ -21,6 +21,7 @@
 
 #include "utils/sensor_stream.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -48,35 +49,38 @@ struct AccelInterp {
   std::mutex mu;
   double prev_t = 0, cur_t = 0;
   double prev[3]{}, cur[3]{};
-  bool have_cur = false;
+  bool have_cur = false, have_prev = false;
   void push(double t, double x, double y, double z) {
     std::lock_guard<std::mutex> lk(mu);
-    prev_t = cur_t;
-    for (int i = 0; i < 3; ++i)
-      prev[i] = cur[i];
+    if (have_cur) {
+      prev_t = cur_t;
+      for (int i = 0; i < 3; ++i) prev[i] = cur[i];
+      have_prev = true;
+    }
     cur_t = t;
-    cur[0] = x;
-    cur[1] = y;
-    cur[2] = z;
+    cur[0] = x; cur[1] = y; cur[2] = z;
     have_cur = true;
   }
+  // Returns false until we have both samples OR the hw clock wrapped (prev_t
+  // past cur_t); the caller should treat that as "not yet enough data" rather
+  // than a silent extrapolation.
   bool interp(double t, double out[3]) {
     std::lock_guard<std::mutex> lk(mu);
-    if (!have_cur)
-      return false;
-    if (prev_t <= 0 || prev_t > cur_t || t >= cur_t) {
-      for (int i = 0; i < 3; ++i)
-        out[i] = cur[i];
+    if (!have_cur) return false;
+    if (!have_prev || prev_t > cur_t) {
+      for (int i = 0; i < 3; ++i) out[i] = cur[i];
+      return have_prev;  // first sample: skip rather than ship extrapolation
+    }
+    if (t >= cur_t) {
+      for (int i = 0; i < 3; ++i) out[i] = cur[i];
       return true;
     }
     if (t <= prev_t) {
-      for (int i = 0; i < 3; ++i)
-        out[i] = prev[i];
+      for (int i = 0; i < 3; ++i) out[i] = prev[i];
       return true;
     }
     const double u = (t - prev_t) / (cur_t - prev_t);
-    for (int i = 0; i < 3; ++i)
-      out[i] = prev[i] + u * (cur[i] - prev[i]);
+    for (int i = 0; i < 3; ++i) out[i] = prev[i] + u * (cur[i] - prev[i]);
     return true;
   }
 };
@@ -97,7 +101,7 @@ int main(int argc, char **argv) {
   int gyro_fps = 200, accel_fps = 250;
   bool use_ir = false;
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
-  int preview_every = 10;
+  size_t preview_every = 10;
   bool want_imu = true;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -114,7 +118,7 @@ int main(int argc, char **argv) {
     else if (a == "--preview" && i + 1 < argc)
       preview_path = argv[++i];
     else if (a == "--preview-every" && i + 1 < argc)
-      preview_every = std::max(1, std::atoi(argv[++i]));
+      preview_every = static_cast<size_t>(std::max(1, std::atoi(argv[++i])));
     else if (a == "--help" || a == "-h") {
       std::fprintf(stderr,
                    "d455_ovss_producer [--ir] [--no-imu] [--width W] [--height H] [--fps F]\n"
@@ -312,20 +316,22 @@ int main(int argc, char **argv) {
       if (us > 0)
         frame.exposure_s = static_cast<float>(us * 1e-6);
     }
-    // Optional preview: every Nth frame, atomically swap a PGM file for a live viewer.
-    if (!preview_path.empty() && (n_frames.load() % preview_every == 0)) {
-      std::string tmp = preview_path + ".tmp";
-      if (FILE *fp = std::fopen(tmp.c_str(), "wb")) {
-        std::fprintf(fp, "P5\n%d %d\n255\n", w, h);
-        std::fwrite(frame.pixels.data(), 1, frame.pixels.size(), fp);
-        std::fclose(fp);
-        std::rename(tmp.c_str(), preview_path.c_str());
-      }
-    }
     std::lock_guard<std::mutex> lk(out_mu);
     try {
       writer.frame(frame);
-      n_frames.fetch_add(1);
+      // fetch_add returns the value *before* the add, so frame 0 hits
+      // frame_idx==0 → preview on the first frame, every N thereafter,
+      // with no TOCTOU between the read and the increment.
+      const size_t frame_idx = n_frames.fetch_add(1);
+      if (!preview_path.empty() && (frame_idx % preview_every == 0)) {
+        std::string tmp = preview_path + ".tmp";
+        if (FILE *fp = std::fopen(tmp.c_str(), "wb")) {
+          std::fprintf(fp, "P5\n%d %d\n255\n", w, h);
+          std::fwrite(frame.pixels.data(), 1, frame.pixels.size(), fp);
+          std::fclose(fp);
+          std::rename(tmp.c_str(), preview_path.c_str());
+        }
+      }
     } catch (const std::exception &e) {
       std::fprintf(stderr, "d455_ovss_producer: writer error (frame): %s\n", e.what());
       g_stop.store(true);
