@@ -1,0 +1,13 @@
+diff --git a/ov_init/src/dynamic/DynamicInitializer.cpp b/ov_init/src/dynamic/DynamicInitializer.cpp
+index 40bfebd..229a5bc 100644
+--- a/ov_init/src/dynamic/DynamicInitializer.cpp
++++ b/ov_init/src/dynamic/DynamicInitializer.cpp
+@@ -382,7 +382,7 @@ bool DynamicInitializer::initialize_impl(double &timestamp, Eigen::MatrixXd &cov
+   // Floored at 2: the legacy int truncation admitted single-observation features below 2 s
+   // windows, whose feature Gram blocks are structurally rank-deficient.
+   const int min_num_meas_to_optimize = std::max(2, (int)params.init_window_time);
+-  const int min_valid_features = 8;
++  const int min_valid_features = 4; // patched from 8 for easier dynamic init in low-texture scenes
+ 
+   // Validation information for features we can use
+   bool have_stereo = false;

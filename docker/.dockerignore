@@ -1,0 +1,10 @@
+# Keep the build context tiny for fast docker build / fast COPY.
+build/
+tools/d455_ovss_producer/build/
+.git/
+.github/
+docs/
+*.bag
+*.tum
+.vscode/
+.idea/
