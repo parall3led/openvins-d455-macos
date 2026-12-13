@@ -1,0 +1,19 @@
+name: Navigation supervisor
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  fault-injection:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cmake -S supervisor -B build-supervisor -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+      - run: cmake --build build-supervisor --parallel 2
+      - run: ctest --test-dir build-supervisor --output-on-failure

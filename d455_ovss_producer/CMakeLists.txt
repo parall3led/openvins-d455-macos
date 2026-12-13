@@ -22,8 +22,21 @@ else()
 endif()
 
 add_executable(d455_ovss_producer d455_ovss_producer.cpp)
+
+# ov_core/src holds sensor_stream.h. Default assumes this directory lives at
+# <upstream>/tools/d455_ovss_producer/ (where apply.sh drops it); override with
+# -DOV_CORE_INCLUDE=<path> when building outside that layout.
+if (NOT DEFINED OV_CORE_INCLUDE)
+  set(OV_CORE_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../../ov_core/src")
+endif()
+if (NOT EXISTS "${OV_CORE_INCLUDE}/utils/sensor_stream.h")
+  message(FATAL_ERROR
+    "ov_core/src/utils/sensor_stream.h not found under ${OV_CORE_INCLUDE} "
+    "(pass -DOV_CORE_INCLUDE=<upstream>/ov_core/src)")
+endif()
+
 target_include_directories(d455_ovss_producer PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../ov_core/src
+  ${OV_CORE_INCLUDE}
   ${REALSENSE2_INCLUDE_DIR}
 )
 target_link_libraries(d455_ovss_producer PRIVATE ${REALSENSE2_LIBRARY})

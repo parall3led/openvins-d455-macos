@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(vio_supervisor LANGUAGES CXX)
+enable_testing()
+add_executable(test_navigation_fsm ../tests/test_navigation_fsm.cpp)
+target_include_directories(test_navigation_fsm PRIVATE .)
+target_compile_features(test_navigation_fsm PRIVATE cxx_std_17)
+target_compile_options(test_navigation_fsm PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME navigation_fault_injection COMMAND test_navigation_fsm)
