@@ -69,7 +69,7 @@ class GuestCameraTests(unittest.TestCase):
         self.assertIn("type=bind,src=./dev/iio:device7,dst=./dev/iio:device7", args)
         self.assertIn(f"type=bind,src={iio},dst={iio}", args)
         self.assertNotIn("./dev/iio:device7", args)
-        self.assertNotIn("--privileged", args)
+        self.assertIn("--privileged", args)
         self.assertIn("demo:1", args)
 
 

@@ -47,5 +47,8 @@ for ((attempt=0; attempt<10; attempt++)); do
     sleep 1
 done
 docker image inspect --format '{{.Id}}' "$image" >&2
-exec docker run --rm --network none "${devices[@]}" --user 0 --entrypoint timeout \
+# Linux marks sysfs read-only in ordinary containers, including bind mounts.
+# The producer needs its HID/IIO driver to configure scan elements and rates.
+# Keep this privilege window bounded to the timed capture and isolated network.
+exec docker run --rm --network none --privileged "${devices[@]}" --user 0 --entrypoint timeout \
     "$image" --preserve-status -k 3s -s INT 10s d455_ovss_producer --ir
