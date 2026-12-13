@@ -1,0 +1,110 @@
+name: VIO integration
+on:
+  pull_request:
+  push:
+    branches: [main, macos-native-ovss-ci]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: vio-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  UPSTREAM_SHA: 420c5657bc104211beaa9c01a94e0fbffd14e0cb
+jobs:
+  protocol:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Stage pinned upstream and verify overlay
+        run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" "$UPSTREAM_SHA"
+      - name: Install headless test dependencies
+        run: python -m pip install numpy pytest rosbags opencv-python-headless matplotlib
+      - name: OVSS wire contract
+        env:
+          UPSTREAM_DIR: ${{ runner.temp }}/open_vins
+        run: python -m pytest -v tests --junitxml=ovss.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ovss-python-${{ matrix.python }}
+          path: ovss.xml
+  macos-producer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" "$UPSTREAM_SHA"
+      - run: brew install librealsense
+      - name: Native ARM64 producer
+        run: |
+          test "$(uname -m)" = arm64
+          cmake -S d455_ovss_producer -B build -DCMAKE_BUILD_TYPE=Release -DOV_CORE_INCLUDE="$RUNNER_TEMP/open_vins/ov_core/src"
+          cmake --build build --parallel 2
+          file build/d455_ovss_producer
+          build/d455_ovss_producer --help 2>&1 | tee producer-help.txt
+          grep -q -- '--no-imu' producer-help.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: producer-${{ matrix.os }}
+          path: |
+            producer-help.txt
+            build/CMakeCache.txt
+  linux-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" "$UPSTREAM_SHA"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/open_vins
+          load: true
+          tags: openvins-ci:local
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Runtime linkage and non-root contract
+        run: |
+          docker run --rm openvins-ci:local bash -euc '
+            test "$(id -u)" != 0
+            for exe in ov_msckf_replay d455_ovss_producer; do
+              path=$(command -v "$exe")
+              test -x "$path"
+              ldd "$path" | tee /tmp/linkage
+              ! grep -q "not found" /tmp/linkage
+            done
+            d455_ovss_producer --help
+            test -r /opt/openvins/config/rs_d455/estimator_config.yaml
+          '
+  upstream-drift:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" master

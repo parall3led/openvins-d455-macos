@@ -1,70 +1,75 @@
-"""Wire-format sanity check for OVSS v1.
-
-Writes a tiny stream (header, 1 camera, 1 IMU sample, 1 frame, end) with
-the upstream zstudio writer, reads it back with the upstream reader, and
-asserts the records survive byte-for-byte. Runs with just numpy; no Qt,
-no ROS, no hardware.
-"""
-from __future__ import annotations
-
+"""Hardware-independent OVSS v1 contract tests against pinned upstream."""
 import io
 import math
 import os
+import struct
 import sys
+from pathlib import Path
 
 import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(os.environ["UPSTREAM_DIR"]) / "zstudio/src"))
+from zstudio.stream import SensorStreamWriter, read_sensor_stream
 
 
-UPSTREAM = os.environ.get("UPSTREAM_DIR", os.path.join(os.path.dirname(__file__), "..", "upstream"))
-sys.path.insert(0, os.path.join(UPSTREAM, "zstudio", "src"))
-
-from zstudio.stream import SensorStreamWriter, read_sensor_stream  # noqa: E402
-
-
-def test_roundtrip() -> None:
+def fixture():
     buf = io.BytesIO()
     writer = SensorStreamWriter(buf)
-
-    writer.camera(
-        cam=0,
-        width=640,
-        height=480,
-        fx=386.5,
-        fy=386.5,
-        cx=320.0,
-        cy=240.0,
-        distortion=[0.0, 0.0, 0.0, 0.0],
-        model=0,
-        readout_s=0.0,
-        name="cam0",
-    )
-    writer.imu(0.123, (0.1, -0.2, 0.3), (0.0, 0.0, 9.81))
-    pixels = np.arange(640 * 480, dtype=np.uint8).reshape(480, 640) % 256
-    writer.frame(cam=0, t=0.200, exposure_s=0.01, sync_ns=-1, pixels=pixels)
+    for cam in range(2):
+        writer.camera(cam, 8, 6, {"k": [386.5, 386.5, 4, 3],
+                                  "d": [0., 0., 0., 0.]}, 0., f"cam{cam}")
+    pixels = np.arange(48, dtype=np.uint8).reshape(6, 8)
+    for i in range(21):
+        t = 1.0 + i / 200
+        writer.imu(t, (0.1, -0.2, 0.3), (0., 0., 9.81))
+        if i % 10 == 0:
+            for cam in range(2):
+                writer.frame(cam, t, 0.01, pixels + cam, sync_ns=i)
     writer.end()
-
-    buf.seek(0)
-    records = list(read_sensor_stream(buf))
-    kinds = [kind for kind, _ in records]
-    assert kinds == ["camera", "imu", "frame", "end"], kinds
-
-    _, cam = records[0]
-    assert int(cam["cam"]) == 0
-    assert int(cam["width"]) == 640 and int(cam["height"]) == 480
-    assert math.isclose(float(cam["k"][0]), 386.5)
-
-    _, imu = records[1]
-    t, wx, wy, wz, ax, ay, az, temp = imu
-    assert math.isclose(t, 0.123)
-    assert math.isclose(wx, 0.1) and math.isclose(wy, -0.2) and math.isclose(wz, 0.3)
-    assert math.isclose(az, 9.81)
-
-    _, frame = records[2]
-    assert int(frame["cam"]) == 0
-    assert math.isclose(float(frame["t"]), 0.200)
-    assert np.array_equal(np.asarray(frame["pixels"]), pixels)
+    return buf.getvalue(), pixels
 
 
-if __name__ == "__main__":
-    test_roundtrip()
-    print("ok")
+def test_roundtrip():
+    raw, pixels = fixture()
+    assert raw[:8] == b"OVSS" + struct.pack("<I", 1)
+    records = list(read_sensor_stream(io.BytesIO(raw)))
+    assert [v["cam"] for k, v in records if k == "camera"] == [0, 1]
+    imu = [v for k, v in records if k == "imu"]
+    assert len(imu) == 21
+    np.testing.assert_allclose(np.diff([v[0] for v in imu]), 0.005)
+    np.testing.assert_allclose(imu[0][1:7], [0.1, -0.2, 0.3, 0, 0, 9.81])
+    assert math.isnan(imu[0][7])
+    frames = [v for k, v in records if k == "frame"]
+    assert len(frames) == 6
+    for i in range(0, len(frames), 2):
+        a, b = frames[i:i+2]
+        assert (a["cam"], b["cam"]) == (0, 1)
+        assert a["t"] == b["t"]
+        assert a["sync_ns"] == b["sync_ns"]
+        assert math.isclose(a["exposure_s"], 0.01, rel_tol=1e-6)
+        np.testing.assert_array_equal(a["pixels"], pixels)
+        np.testing.assert_array_equal(b["pixels"], pixels + 1)
+    times = [v[0] if k == "imu" else v["t"] for k, v in records
+             if k in ("imu", "frame")]
+    assert times == sorted(times)
+    assert records[-1] == ("end", None)
+
+
+@pytest.mark.parametrize("cut", [0, 4, 8, -2, -1])
+def test_truncation(cut):
+    raw, _ = fixture()
+    with pytest.raises(EOFError):
+        list(read_sensor_stream(io.BytesIO(raw[:cut])))
+
+
+@pytest.mark.parametrize("header", [b"FAIL" + struct.pack("<I", 1),
+                                     b"OVSS" + struct.pack("<I", 2)])
+def test_invalid_header(header):
+    with pytest.raises(ValueError):
+        list(read_sensor_stream(io.BytesIO(header)))
+
+
+def test_unknown_record():
+    with pytest.raises(ValueError):
+        list(read_sensor_stream(io.BytesIO(b"OVSS" + struct.pack("<I", 1) + b"X")))
