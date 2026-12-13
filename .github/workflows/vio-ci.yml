@@ -45,7 +45,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15]
+        # macos-14 images are retired; macos-latest is currently macOS 26 (arm64).
+        os: [macos-15, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -57,7 +58,9 @@ jobs:
       - name: Native ARM64 producer
         run: |
           test "$(uname -m)" = arm64
-          cmake -S d455_ovss_producer -B build -DCMAKE_BUILD_TYPE=Release -DOV_CORE_INCLUDE="$RUNNER_TEMP/open_vins/ov_core/src"
+          cmake -S d455_ovss_producer -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix librealsense)" \
+            -DOV_CORE_INCLUDE="$RUNNER_TEMP/open_vins/ov_core/src"
           cmake --build build --parallel 2
           file build/d455_ovss_producer
           build/d455_ovss_producer --help 2>&1 | tee producer-help.txt
@@ -94,7 +97,7 @@ jobs:
               path=$(command -v "$exe")
               test -x "$path"
               ldd "$path" | tee /tmp/linkage
-              ! grep -q "not found" /tmp/linkage
+              if grep -q "not found" /tmp/linkage; then exit 1; fi
             done
             d455_ovss_producer --help
             test -r /opt/openvins/config/rs_d455/estimator_config.yaml
