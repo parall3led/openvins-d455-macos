@@ -1,4 +1,5 @@
 """Stationary D455 smoke test using the producer's default 30 Hz / 200 Hz profile."""
+import argparse
 import math
 import signal
 import subprocess
@@ -13,16 +14,28 @@ from test_ovss_roundtrip import read_sensor_stream
 def validate(stream):
     frames, imu = [], []
     ended = False
+    first_image = None
+    changed = False
     for kind, payload in read_sensor_stream(stream):
         if kind == "frame":
             frames.append(payload["t"])
+            if first_image is None:
+                first_image = payload["pixels"]
+            elif not changed:
+                changed = not np.array_equal(first_image, payload["pixels"])
         elif kind == "imu":
             imu.append(payload[:7])
         elif kind == "end":
             ended = True
     if not ended or len(frames) < 60 or len(imu) < 400:
         raise ValueError(f"incomplete stream ({len(frames)} frames, {len(imu)} IMU samples)")
+    if not changed:
+        raise ValueError("all video frames were identical")
     samples = np.asarray(imu)
+    overlap = max(0., min(frames[-1], samples[-1, 0]) - max(frames[0], samples[0, 0]))
+    print(f"{len(frames)} frames, {len(imu)} IMU samples, {overlap:.2f} s shared time")
+    if overlap < 5:
+        raise ValueError("video and IMU need at least five seconds of shared timestamps")
     if not np.isfinite(samples).all():
         raise ValueError("nonfinite IMU measurement")
     for name, times, nominal in (("video", frames, 30), ("IMU", samples[:, 0], 200)):
@@ -40,9 +53,10 @@ def validate(stream):
         raise ValueError("unexpected stationary IMU readings")
 
 
-def capture(binary):
+def capture(binary, ir=False):
+    command = [binary] + (["--ir"] if ir else [])
     with tempfile.TemporaryFile() as stream:
-        with subprocess.Popen([binary], stdout=stream) as producer:
+        with subprocess.Popen(command, stdout=stream) as producer:
             try:
                 producer.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -62,4 +76,8 @@ def capture(binary):
 
 
 if __name__ == "__main__":
-    capture(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--ir", action="store_true", help="use the left infrared camera")
+    args = parser.parse_args()
+    capture(args.binary, args.ir)

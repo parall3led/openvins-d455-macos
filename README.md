@@ -160,13 +160,23 @@ cmake --build build
 python3 tests/test_ovss_roundtrip.py
 python3 tests/test_ovss_live.py
 python3 tests/test_ovss_live.py --tcp
+python3 tests/test_ovss_tripod.py
 ```
 
 The headless suite exercises the receiver and connection dialog. The separate
-`--tcp` check opens a loopback listener. For a physical
-check, confirm the D455 is the only RealSense device listed by
-`rs-enumerate-devices -s`. Leave it stationary on a tripod and run
-`python3 tests/tripod.py build/d455_ovss_producer`. The check records ten seconds
-to a temporary file and checks timing, angular speed and acceleration magnitude.
-Its thresholds are smoke-test heuristics. Passing does not establish calibration
-accuracy or tracking performance in motion.
+`--tcp` check opens a loopback listener. The tripod unit tests use synthetic data.
+
+### Stationary hardware check
+
+Run `./scripts/check-tripod.sh` on the Mac connected to the D455. Leave the
+camera stationary and release any other app's stream first. Use only one
+RealSense device. The script builds the native producer and captures left IR
+and IMU for ten seconds. Docker is optional. Set `UPSTREAM_DIR` for a custom
+OpenVINS checkout and `PYTHON` for a Python interpreter with NumPy.
+
+The report in `build/tripod.*` includes device details, timing and the exit
+code. The temporary recording is discarded. A pass requires changing image
+data, at least five seconds of shared timestamps, monotonic samples near
+30 Hz video and 200 Hz IMU, and plausible stationary motion and gravity.
+These are smoke-test thresholds. A pass does not establish calibration
+accuracy, precise synchronization or tracking performance in motion.

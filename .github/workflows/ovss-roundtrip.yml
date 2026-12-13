@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'tests/test_ovss*.py'
+      - 'tests/tripod.py'
+      - 'scripts/check-tripod.sh'
       - 'scripts/apply.sh'
       - 'patches/**'
       - '.github/workflows/ovss-roundtrip.yml'
@@ -11,6 +13,8 @@ on:
     branches: [main]
     paths:
       - 'tests/test_ovss*.py'
+      - 'tests/tripod.py'
+      - 'scripts/check-tripod.sh'
       - 'scripts/apply.sh'
       - 'patches/**'
       - '.github/workflows/ovss-roundtrip.yml'
@@ -47,7 +51,9 @@ jobs:
 
       - name: Roundtrip and headless receiver
         run: |
+          bash -n scripts/check-tripod.sh
           python tests/test_ovss_roundtrip.py
+          python tests/test_ovss_tripod.py
           python tests/test_ovss_live.py
 
       - name: TCP loopback
