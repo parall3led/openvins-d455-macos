@@ -20,6 +20,7 @@ else
 fi
 
 cd "${UPSTREAM_DIR}"
+UPSTREAM_DIR="$PWD"
 
 for patch in "${HERE}"/patches/*.patch; do
   base="$(basename "${patch}")"
@@ -37,8 +38,9 @@ for patch in "${HERE}"/patches/*.patch; do
 done
 
 echo "==> Copying d455_ovss_producer → tools/"
-rm -rf "${UPSTREAM_DIR}/tools/d455_ovss_producer"
-cp -R "${HERE}/d455_ovss_producer" "${UPSTREAM_DIR}/tools/d455_ovss_producer"
+dest="${UPSTREAM_DIR}/tools/d455_ovss_producer"
+mkdir -p "$dest"
+cp "${HERE}/d455_ovss_producer/"{CMakeLists.txt,d455_ovss_producer.cpp} "$dest/"
 
 echo "==> Staging Dockerfile + .dockerignore at upstream root"
 cp "${HERE}/docker/Dockerfile"    "${UPSTREAM_DIR}/Dockerfile"
