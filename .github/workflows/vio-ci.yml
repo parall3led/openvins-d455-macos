@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -88,13 +88,16 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Runtime linkage and non-root contract
         run: |
-          docker run --rm openvins-ci:local bash -euc '
+          docker run --rm openvins-ci:local bash -eu -o pipefail -c '
             test "$(id -u)" != 0
             for exe in ov_msckf_replay d455_ovss_producer; do
               path=$(command -v "$exe")
               test -x "$path"
               ldd "$path" | tee /tmp/linkage
-              ! grep -q "not found" /tmp/linkage
+              if grep -q "not found" /tmp/linkage; then
+                echo "Unresolved libraries for $exe" >&2
+                exit 1
+              fi
             done
             d455_ovss_producer --help
             test -r /opt/openvins/config/rs_d455/estimator_config.yaml
