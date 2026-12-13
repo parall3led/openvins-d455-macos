@@ -38,6 +38,7 @@ done
 
 echo "==> Copying d455_ovss_producer → tools/"
 rm -rf "${UPSTREAM_DIR}/tools/d455_ovss_producer"
+mkdir -p "${UPSTREAM_DIR}/tools"   # pinned upstream has no tools/ dir
 cp -R "${HERE}/d455_ovss_producer" "${UPSTREAM_DIR}/tools/d455_ovss_producer"
 
 echo "==> Staging Dockerfile + .dockerignore at upstream root"
