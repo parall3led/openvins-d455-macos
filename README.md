@@ -98,7 +98,7 @@ cmake -S d455_ovss_producer -B build \
   -DOV_CORE_INCLUDE="$PWD/../open_vins/ov_core/src" \
   -DREALSENSE_DIR="$HOME/realsense_build/librealsense"
 cmake --build build
-./build/d455_ovss_producer --ir --width 640 --height 480 --fps 30 > stream.ovss
+./build/d455_ovss_producer --no-imu --ir --width 640 --height 480 --fps 30 > stream.ovss
 ```
 
 ## Run
@@ -168,6 +168,13 @@ The headless suite exercises the receiver and connection dialog. The separate
 
 ### Stationary hardware check
 
+Check SDK support before attempting a native IMU capture. In
+[librealsense v2.58.1](https://github.com/realsenseai/librealsense/blob/v2.58.1/src/ds/d400/d400-motion.cpp#L174-L187),
+D400 HID motion registration is compiled out on macOS. If the producer
+identifies the camera but exits with code 4 and no motion profiles, use the
+Linux guest check below. Administrator access cannot restore missing SDK
+support. The native `--no-imu` example covers video only.
+
 Run `./scripts/check-tripod.sh` on the Mac connected to the D455. Leave the
 camera stationary and release any other app's stream first. Use only one
 RealSense device. The script builds the native producer and captures left IR
@@ -204,8 +211,15 @@ the guest SSH identity `vm_key`. Stop the guest and release other camera
 viewers before running. The script requests sudo for QEMU USB passthrough.
 It boots a temporary disk snapshot, copies EFI variables, forwards guest
 SSH to loopback port 2222 and records the guest host key on first use.
-The container receives the selected D455 device nodes. It uses the image's
-existing producer, which may differ from the current source tree.
+The container receives only the selected camera's USB and video/HID nodes.
+For Linux IIO devices, the script passes each character device and grants
+write access to its own sysfs directory for sample rate and buffer setup.
+The guest script can also run directly on a Linux host with Docker and
+the same camera. To write an unvalidated ten-second recording, use a new
+filename and run `scripts/camera-guest.sh openvins-d455:v9 > capture.ovss`.
+
+The snapshot test uses the image's existing producer, which may differ from
+the current source tree.
 The report under `build/linux-tripod.*` includes the image ID and timing
 checks. A pass covers stationary acquisition only.
 

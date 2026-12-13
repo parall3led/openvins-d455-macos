@@ -17,37 +17,7 @@ BUILD = ROOT / "build"
 IMAGE = "openvins-d455:v9"
 PORT = 2222
 
-# Only the selected camera's USB device node enters the container.
-GUEST = r"""
-set -eu
-command -v docker >&2
-docker image inspect --format '{{.Id}}' openvins-d455:v9 >&2
-set --
-for dev in /sys/bus/usb/devices/*; do
-    [ -f "$dev/idVendor" ] || continue
-    [ "$(cat "$dev/idVendor")" = 8086 ] || continue
-    [ "$(cat "$dev/idProduct")" = 0b5c ] || continue
-    node=$(printf '/dev/bus/usb/%03d/%03d' "$(cat "$dev/busnum")" "$(cat "$dev/devnum")")
-    echo "Linux D455 $node at $(cat "$dev/speed") Mb/s" >&2
-    camera=$(readlink -f "$dev")
-    set -- "$@" "$node"
-done
-[ "$#" = 1 ] || { echo "Expected one Linux D455, found $#" >&2; exit 3; }
-# Support both the USB backend and Linux V4L2/IIO builds.
-set -- --device "$1"
-for dev in /sys/class/video4linux/* /sys/class/hidraw/* /sys/bus/iio/devices/iio:device*; do
-    [ -e "$dev" ] || continue
-    case "$(readlink -f "$dev")" in
-        "$camera"/*)
-            node="/dev/${dev##*/}"
-            [ -c "$node" ] || continue
-            echo "Passing $node" >&2
-            set -- "$@" --device "$node" ;;
-    esac
-done
-exec docker run --rm --network none "$@" --user 0 --entrypoint timeout \
-    openvins-d455:v9 --preserve-status -k 3s -s INT 10s d455_ovss_producer --ir
-"""
+GUEST = Path(__file__).with_name("camera-guest.sh")
 
 
 def run(log, save):
@@ -92,8 +62,10 @@ def run(log, save):
                     raise RuntimeError("Could not boot VM or establish guest connection")
                 print(f"Checking D455 in {IMAGE}", flush=True)
                 with tempfile.TemporaryFile() as data:
-                    sp.run(ssh + ["bash -s"], input=GUEST.encode(), stdout=data,
+                    sp.run(ssh + ["bash -s -- " + IMAGE], input=GUEST.read_bytes(), stdout=data,
                            stderr=log, timeout=40, check=True)
+                    if not data.tell():
+                        raise RuntimeError("No OVSS bytes. Check Linux USB visibility and producer logs.")
                     data.seek(0)
                     validate(data)
                     if save:

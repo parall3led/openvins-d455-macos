@@ -228,6 +228,10 @@ int main(int argc, char **argv) {
   if (want_imu && (!gyro_profile || !accel_profile)) {
     std::fprintf(stderr, "d455_ovss_producer: motion profiles missing (gyro=%d accel=%d)\n", (int)!!gyro_profile,
                  (int)!!accel_profile);
+#ifdef __APPLE__
+    std::fprintf(stderr, "Some macOS librealsense builds omit the D400 IMU. "
+                         "Use Linux for camera + IMU, or --no-imu for video only.\n");
+#endif
     return 4;
   }
   if (!want_imu) {

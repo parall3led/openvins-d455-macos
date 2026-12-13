@@ -6,6 +6,9 @@ on:
       - 'tests/test_ovss*.py'
       - 'tests/tripod.py'
       - 'scripts/check-tripod.sh'
+      - 'tests/test_linux_camera.py'
+      - 'scripts/check-linux-camera.py'
+      - 'scripts/camera-guest.sh'
       - 'scripts/apply.sh'
       - 'patches/**'
       - '.github/workflows/ovss-roundtrip.yml'
@@ -15,6 +18,9 @@ on:
       - 'tests/test_ovss*.py'
       - 'tests/tripod.py'
       - 'scripts/check-tripod.sh'
+      - 'tests/test_linux_camera.py'
+      - 'scripts/check-linux-camera.py'
+      - 'scripts/camera-guest.sh'
       - 'scripts/apply.sh'
       - 'patches/**'
       - '.github/workflows/ovss-roundtrip.yml'
@@ -52,6 +58,9 @@ jobs:
       - name: Roundtrip and headless receiver
         run: |
           bash -n scripts/check-tripod.sh
+          bash -n scripts/camera-guest.sh
+          python scripts/check-linux-camera.py --help
+          python tests/test_linux_camera.py
           python tests/test_ovss_roundtrip.py
           python tests/test_ovss_tripod.py
           python tests/test_ovss_live.py
