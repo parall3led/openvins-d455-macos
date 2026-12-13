@@ -2,7 +2,7 @@
 # apply.sh — stage the upstream OpenVINS tree with this repo's additions.
 #
 # Clones zauberflote1/open_vins beside this repo (or reuses an existing
-# checkout passed in $1), applies both patches, and drops the D455 OVSS
+# checkout passed in $1), applies all patches, and drops the D455 OVSS
 # producer in under tools/. After running, the upstream tree is ready to
 # `docker build -f <this-repo>/docker/Dockerfile .`.
 
@@ -12,13 +12,14 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM_URL="https://github.com/zauberflote1/open_vins.git"
 UPSTREAM_DIR="${1:-${HERE}/../open_vins}"
 
-if [[ ! -d "${UPSTREAM_DIR}/.git" ]]; then
+if [[ ! -e "${UPSTREAM_DIR}/.git" ]]; then
   echo "==> Cloning ${UPSTREAM_URL} → ${UPSTREAM_DIR}"
   git clone "${UPSTREAM_URL}" "${UPSTREAM_DIR}"
 else
   echo "==> Reusing existing checkout at ${UPSTREAM_DIR}"
 fi
 
+UPSTREAM_DIR="$(cd "${UPSTREAM_DIR}" && pwd)"
 cd "${UPSTREAM_DIR}"
 
 for patch in "${HERE}"/patches/*.patch; do
@@ -37,8 +38,9 @@ for patch in "${HERE}"/patches/*.patch; do
 done
 
 echo "==> Copying d455_ovss_producer → tools/"
-rm -rf "${UPSTREAM_DIR}/tools/d455_ovss_producer"
-cp -R "${HERE}/d455_ovss_producer" "${UPSTREAM_DIR}/tools/d455_ovss_producer"
+dest="${UPSTREAM_DIR}/tools/d455_ovss_producer"
+mkdir -p "$dest"
+cp "${HERE}/d455_ovss_producer/"{CMakeLists.txt,d455_ovss_producer.cpp} "$dest/"
 
 echo "==> Staging Dockerfile + .dockerignore at upstream root"
 cp "${HERE}/docker/Dockerfile"    "${UPSTREAM_DIR}/Dockerfile"

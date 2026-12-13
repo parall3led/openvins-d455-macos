@@ -128,3 +128,28 @@ MIT — see [`LICENSE`](LICENSE). The producer `#include`s headers from
 [zauberflote1/open_vins](https://github.com/zauberflote1/open_vins), which is
 GPLv3 — the combined binary therefore inherits GPLv3. The sources in this repo
 are MIT so they can be reused independently.
+
+## Native checks on macOS
+
+Use a disposable upstream checkout. Staging applies all three patches (including
+the zstudio OVSS transport) and replaces the staged Dockerfile and producer sources.
+With CMake, Homebrew librealsense, NumPy and PyQt5 installed, run from this repo.
+
+```bash
+export UPSTREAM_DIR="$(mktemp -d)/open_vins"
+./scripts/apply.sh "$UPSTREAM_DIR"
+cmake -S d455_ovss_producer -B build \
+  -DOV_CORE_INCLUDE="$UPSTREAM_DIR/ov_core/src" \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix librealsense)"
+cmake --build build
+python3 tests/test_ovss_roundtrip.py
+python3 tests/test_ovss_live.py
+```
+
+The live test uses synthetic records and a loopback TCP listener. For a physical
+check, confirm the D455 is the only RealSense device listed by
+`rs-enumerate-devices -s`. Leave it stationary on a tripod and run
+`python3 tests/tripod.py build/d455_ovss_producer`. The check records ten seconds
+to a temporary file and checks timing, angular speed and acceleration magnitude.
+Its thresholds are smoke-test heuristics. Passing does not establish calibration
+accuracy or tracking performance in motion.

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -109,21 +110,33 @@ int main(int argc, char **argv) {
       use_ir = true;
     else if (a == "--no-imu")
       want_imu = false;
-    else if (a == "--width" && i + 1 < argc)
-      video_w = std::atoi(argv[++i]);
-    else if (a == "--height" && i + 1 < argc)
-      video_h = std::atoi(argv[++i]);
-    else if (a == "--fps" && i + 1 < argc)
-      video_fps = std::atoi(argv[++i]);
-    else if (a == "--preview" && i + 1 < argc)
+    else if (a == "--preview" && i + 1 < argc && argv[i + 1][0] && argv[i + 1][0] != '-')
       preview_path = argv[++i];
-    else if (a == "--preview-every" && i + 1 < argc)
-      preview_every = static_cast<size_t>(std::max(1, std::atoi(argv[++i])));
-    else if (a == "--help" || a == "-h") {
+    else if (a == "--width" || a == "--height" || a == "--fps" || a == "--preview-every") {
+      const char *start = i + 1 < argc ? argv[++i] : "";
+      const char *end = start + std::strlen(start);
+      int value = 0;
+      auto result = std::from_chars(start, end, value);
+      if (result.ec != std::errc{} || result.ptr != end || value <= 0) {
+        std::fprintf(stderr, "%s requires a positive integer\n", a.c_str());
+        return 2;
+      }
+      if (a == "--width")
+        video_w = value;
+      else if (a == "--height")
+        video_h = value;
+      else if (a == "--fps")
+        video_fps = value;
+      else
+        preview_every = static_cast<size_t>(value);
+    } else if (a == "--help" || a == "-h") {
       std::fprintf(stderr,
                    "d455_ovss_producer [--ir] [--no-imu] [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N]\n");
       return 0;
+    } else {
+      std::fprintf(stderr, "Unknown option or missing value for %s (see --help)\n", a.c_str());
+      return 2;
     }
   }
 
@@ -132,8 +145,17 @@ int main(int argc, char **argv) {
   rs2::device dev;
   {
     std::fprintf(stderr, "d455_ovss_producer: waiting for a RealSense device...\n");
-    rs2::device_hub hub(ctx);
-    dev = hub.wait_for_device();
+    // device_hub::wait_for_device blocks even after SIGINT or SIGTERM.
+    while (!g_stop.load()) {
+      auto devices = ctx.query_devices();
+      if (devices.size() > 0) {
+        dev = devices[0];
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    if (g_stop.load())
+      return 0;
     for (int i = 0; i < 40 && !g_stop.load(); ++i) {
       try {
         if (dev.supports(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
@@ -149,6 +171,9 @@ int main(int argc, char **argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
   }
+
+  if (g_stop.load())
+    return 0;
 
   // --- 2. Find the sensors we need -------------------------------------
   rs2::sensor video_sensor, motion_sensor;

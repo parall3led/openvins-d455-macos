@@ -29,18 +29,13 @@ def test_roundtrip() -> None:
         cam=0,
         width=640,
         height=480,
-        fx=386.5,
-        fy=386.5,
-        cx=320.0,
-        cy=240.0,
-        distortion=[0.0, 0.0, 0.0, 0.0],
-        model=0,
+        intrinsics={"k": [386.5, 387.0, 320.0, 240.0], "d": [0.1, -0.2, 0.0, 0.0]},
         readout_s=0.0,
         name="cam0",
     )
     writer.imu(0.123, (0.1, -0.2, 0.3), (0.0, 0.0, 9.81))
-    pixels = np.arange(640 * 480, dtype=np.uint8).reshape(480, 640) % 256
-    writer.frame(cam=0, t=0.200, exposure_s=0.01, sync_ns=-1, pixels=pixels)
+    pixels = np.arange(640 * 480, dtype=np.uint8).reshape(480, 640)
+    writer.frame(cam=0, t_center=0.200, exposure_s=0.01, sync_ns=-1, gray=pixels)
     writer.end()
 
     buf.seek(0)
@@ -51,17 +46,20 @@ def test_roundtrip() -> None:
     _, cam = records[0]
     assert int(cam["cam"]) == 0
     assert int(cam["width"]) == 640 and int(cam["height"]) == 480
-    assert math.isclose(float(cam["k"][0]), 386.5)
+    assert cam["k"] == [386.5, 387.0, 320.0, 240.0]
+    assert cam["d"] == [0.1, -0.2, 0.0, 0.0]
+    assert cam["name"] == "cam0" and cam["model"] == 0 and cam["readout_s"] == 0.0
 
     _, imu = records[1]
     t, wx, wy, wz, ax, ay, az, temp = imu
     assert math.isclose(t, 0.123)
     assert math.isclose(wx, 0.1) and math.isclose(wy, -0.2) and math.isclose(wz, 0.3)
-    assert math.isclose(az, 9.81)
+    assert ax == ay == 0 and math.isclose(az, 9.81) and math.isnan(temp)
 
     _, frame = records[2]
     assert int(frame["cam"]) == 0
     assert math.isclose(float(frame["t"]), 0.200)
+    assert math.isclose(frame["exposure_s"], 0.01, rel_tol=1e-6) and frame["sync_ns"] == -1
     assert np.array_equal(np.asarray(frame["pixels"]), pixels)
 
 
