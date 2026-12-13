@@ -40,12 +40,24 @@ class GuestCameraTests(unittest.TestCase):
         (self.root / "dev" / name).symlink_to("/dev/null")
         return target
 
-    def invoke(self):
+    def invoke(self, *args):
         # Substitute only filesystem roots. Keep the actual option construction.
         script = GUEST.read_text().replace("/sys/", "./sys/").replace("/dev/", "./dev/")
-        return subprocess.run(["bash", "-s", "--", "demo:1"], input=script,
+        return subprocess.run(["bash", "-s", "--", "demo:1", *args], input=script,
                               env={"PATH": f"{self.root}:/usr/bin:/bin"}, cwd=self.root,
                               text=True, capture_output=True, timeout=5)
+
+    def test_retry_cycles_camera(self):
+        config = self.camera(1) / "bConfigurationValue"
+        config.write_text("1\n")
+        for name, command in {"sleep": "exit 0", "sudo": 'tee -a writes > "$3"'}.items():
+            path = self.root / name
+            path.write_text("#!/bin/bash\n" + command + "\n")
+            path.chmod(0o755)
+        result = self.invoke("live", "retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "writes").read_text(), "0\n1\n")
+        self.assertEqual(config.read_text(), "1\n")
 
     def test_camera_count(self):
         self.assertEqual(self.invoke().returncode, 3)

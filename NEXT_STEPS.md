@@ -1,14 +1,35 @@
-# OpenVINS D455 — Next-Steps Menu
+# D455 live trial findings
 
-What is running today: a complete OpenVINS pipeline on Apple Silicon macOS via a QEMU Ubuntu VM with USB passthrough. The filter initializes, tracks features at ~30 fps, and ingests IMU at ~200 Hz native rate. Trajectory drifts because the IMU-camera extrinsics in the shipped `config/rs_d455/kalibr_imucam_chain.yaml` are not for this specific D455 unit.
+The Apple Silicon host ran OpenVINS in a temporary Ubuntu guest with the
+v9 image. The guided run collected 2,486 infrared frames and 16,712 IMU
+samples. The estimator initialized and exported 2,120 poses spanning
+71.14 seconds. The longest interval between poses was 0.100 seconds.
 
-Pick one (or all) of the following when you resume:
+The estimated distance from the first pose crossed 1.5 m after 20.50 s,
+peaked at 109.41 m and reached a median of 107.13 m over the final second.
+The estimate moved 17.35 m in the final four seconds alone. These are
+estimated displacements during a short out-and-back exercise. No independent
+ground truth was recorded.
 
----
+Earlier attempts sometimes produced video without IMU samples. The live
+launcher checks both streams before cueing movement. The upright camera
+also measured gravity near negative Y, about 94 degrees from the estimator's
+negative Z reference. The temporary static initialization setting allows
+that orientation. Passing initialization alone does not establish accuracy.
 
-## Option A — Kalibr calibration of this D455 (highest impact)
+## What to check next
 
-**Goal:** Replace the shipped extrinsics with calibration numbers specific to your device. Without this, VIO always drifts regardless of other settings.
+The original trial discarded the estimator result stream. Its pose history
+cannot distinguish lost visual constraints from timing or calibration errors.
+On the next run, compare tracked keypoints, MSCKF and SLAM feature counts,
+zero-velocity updates and position uncertainty around the onset of drift.
+Check ingest drops and time offsets before changing calibration. Compare
+one setting at a time on repeatable motion with measured reference points.
+
+## Option A — Kalibr calibration of this D455
+
+**Goal** — Measure the camera-to-IMU transform for the actual device and
+compare it with the shipped calibration.
 
 **Time:** ~1–2 hours, one-time.
 
@@ -18,9 +39,9 @@ Pick one (or all) of the following when you resume:
 3. Record a bag with your D455 streaming stereo IR + IMU while slowly dancing the camera in front of the target (every DOF for ~90 s). We can reuse the Ubuntu VM — add rosbag recording to the producer.
 4. Run `kalibr_calibrate_imu_camera` on the bag.
 5. Drop the resulting `camchain-imucam.yaml` into `config/rs_d455/kalibr_imucam_chain.yaml`.
-6. Set `init_gravity_max_angle` back to the default `45.0` and re-run — trajectory should hold scale/direction within a few percent.
-
-**Payoff:** With the shipped extrinsics the filter diverges almost immediately; with device-specific Kalibr output OpenVINS typically holds sub-10 cm absolute error over 50 m of walking on D455-class hardware. Every published OpenVINS benchmark number depends on this step.
+6. Repeat the same guided motion and compare the return displacement and
+   hold stability against the baseline. Keep the starting orientation and
+   initialization settings consistent.
 
 ---
 
@@ -47,7 +68,7 @@ Pick one (or all) of the following when you resume:
 **Prerequisite:** Options A and B done.
 
 **Additions:**
-1. Enable zero-velocity updates (`try_zupt: true`) — stops drift when the D455 is set down. Already in the config, just turn it on after calibration.
+1. The live trial already enables zero-velocity updates at initialization. Compare against a run with `zupt_only_at_beginning: false` and check for false stationary detections during slow movement.
 2. Enable ARUCO fiducials (`use_aruco: true`) — stick a printed ArUco marker on a wall, OpenVINS uses it as an anchor and hard-corrects drift whenever it re-enters the camera's view.
 3. Optionally wire the OVVR result stream into `zstudio` (the fork's PyQt inspector) — you'd see feature tracks drawn on each frame, the 3D sparse map, and the full state covariance. Lots of setup, but visually closest to "OpenVINS at its best."
 

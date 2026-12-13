@@ -115,10 +115,10 @@ The resulting TUM trajectory can be plotted with `evo_traj` or `ov_eval`.
 
 ## Current status
 
-The pipeline initializes, tracks features at ~30 fps, and ingests IMU at
-native rate. Trajectory still drifts — the shipped `kalibr_imucam_chain.yaml`
-is for zauberflote1's unit, not this one. See [`NEXT_STEPS.md`](NEXT_STEPS.md)
-for the Kalibr calibration recipe and the stereo / `libmodal-flow` paths.
+The D455 initialized and produced 2,120 poses over 71.14 seconds in the
+guided trial. The estimated trajectory diverged during a short handheld
+movement. See [trial findings](NEXT_STEPS.md) for measurements and open
+questions about visual tracking, synchronization and calibration.
 
 ## Reference hardware
 
@@ -211,11 +211,10 @@ the guest SSH identity `vm_key`. Stop the guest and release other camera
 viewers before running. The script requests sudo for QEMU USB passthrough.
 It boots a temporary disk snapshot, copies EFI variables, forwards guest
 SSH to loopback port 2222 and records the guest host key on first use.
-The container receives only the selected camera's USB and video/HID nodes.
-For Linux IIO devices, the script passes each character device and grants
-write access to its own sysfs directory for sample rate and buffer setup.
-The guest script can also run directly on a Linux host with Docker and
-the same camera. To write an unvalidated ten-second recording, use a new
+The guest script selects the D455 video, USB and IIO devices and runs a
+privileged container to configure motion sampling. Privileged mode can
+access other guest devices too. Use the trusted temporary guest only.
+To write an unvalidated ten-second recording, use a new
 filename and run `scripts/camera-guest.sh openvins-d455:v9 > capture.ovss`.
 
 The snapshot test uses the image's existing producer, which may differ from
@@ -228,3 +227,41 @@ To retain the infrared images and IMU data after a passing check, specify
 may contain private imagery. The script leaves them local and writes their
 SHA-256 digest to the report. This is a shared-timestamp check, not a
 measurement of the camera-to-IMU time offset.
+
+### Guided live OpenVINS motion check
+
+After the stationary Linux check passes, use the same trusted VM and v9 image.
+The temporary guest runs a privileged container with networking disabled.
+It pipes live infrared and inertial measurements into OpenVINS for 84 seconds,
+using static initialization with an acceleration threshold of 0.1 in a
+temporary config copy. This copy permits a static gravity angle of up to
+100 degrees from the default negative Z reference because the upright D455
+measures close to negative Y. This broadens the accepted starting attitudes.
+Keep the camera upright and still until the initialization cue.
+
+```sh
+/usr/bin/python3 scripts/check-linux-camera.py --live
+```
+
+Mark the starting pose. Hold the camera level facing a well-lit, detailed
+scene. READY gives six seconds of warning. At MOVE, translate right 40 cm, then up 20 cm, then forward 20 cm in
+separate legs. At RETURN, retrace the path. Allow 30 seconds each way. Hold still at the original pose
+through the end. The terminal cues follow producer progress.
+
+Each completed capture writes local files under `build/linux-live.*`.
+The report records sensor counts and trial cues. The matching `.tum` file
+contains initialized poses, `.yaml` records the trial estimator settings,
+and `.ovvr` preserves OpenVINS results including keypoints, landmarks,
+state uncertainty and timing messages. Raw camera frames are not saved in
+live mode. Keep the files together for offline analysis.
+
+Run `python3 scripts/trajectory.py build/linux-live.EXAMPLE.tum` with the
+actual trajectory filename. This also works on older TUM-only trials.
+Set `UPSTREAM_DIR` if the OVVR reader is outside `build/upstream`.
+
+The checker measures the return relative to the first exported pose.
+It reports when the estimate first exceeds 1.5 m and rejects displacement
+above 15 cm during the final four seconds of the requested hold. Motion
+during that hold can also trigger the check. The limits apply to this
+guided exercise only. Independent reference measurements are needed to
+verify scale and accuracy.
