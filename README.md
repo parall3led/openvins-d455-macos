@@ -7,6 +7,11 @@ visual-inertial estimator) live against an **Intel RealSense D455** on an Apple
 Silicon Mac. Builds on the ROS-free fork by [zauberflote1](https://github.com/zauberflote1/open_vins),
 which adds the OVSS sensor-stream protocol and a replay binary.
 
+> **Visualize an actual run in the browser:** pipe the TUM output of
+> `ov_msckf_replay` through
+> [`mavlink-wasm-demo/src/tum_to_mavlink`](https://github.com/parall3led/mavlink-wasm-demo#replay-an-actual-vio-run)
+> and drop the resulting `.bin` into the [live demo](https://parall3led.github.io/mavlink-wasm-demo/).
+
 ## What's in here
 
 | Path | What |
