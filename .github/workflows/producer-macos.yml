@@ -1,0 +1,71 @@
+name: Producer builds on macOS
+
+on:
+  pull_request:
+    paths:
+      - 'd455_ovss_producer/**'
+      - '.github/workflows/producer-macos.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'd455_ovss_producer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: producer-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: cmake --build on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install librealsense (Homebrew)
+        run: |
+          brew update
+          brew install librealsense cmake
+
+      - name: Vendor the OVSS header
+        run: |
+          # The producer includes ov_core/src/utils/sensor_stream.h from upstream.
+          # Clone upstream shallowly and point REALSENSE_DIR at the brew prefix,
+          # OV_CORE_INCLUDE at the vendored header dir.
+          git clone --depth=1 https://github.com/zauberflote1/open_vins.git upstream
+          echo "OV_CORE_INCLUDE=${GITHUB_WORKSPACE}/upstream/ov_core/src" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          # Brew's realsense2 CMake package lives under the keg prefix; let
+          # find_package locate it instead of the REALSENSE_DIR layout (which
+          # expects a from-source build tree).
+          cmake -S d455_ovss_producer -B d455_ovss_producer/build \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix librealsense)" \
+            -DOV_CORE_INCLUDE="${OV_CORE_INCLUDE}"
+
+      - name: Build
+        run: cmake --build d455_ovss_producer/build --parallel
+
+      - name: Smoke-test --help (device-less)
+        timeout-minutes: 1
+        run: |
+          ./d455_ovss_producer/build/d455_ovss_producer --help 2>&1 | tee help.out
+          grep -q -- '--no-imu' help.out
+
+          producer=./d455_ovss_producer/build/d455_ovss_producer
+          for value in 0 -1 30fps 999999999999; do
+            status=0
+            "$producer" --fps "$value" --help || status=$?
+            test "$status" -eq 2
+          done

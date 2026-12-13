@@ -1,0 +1,68 @@
+name: Patches apply against upstream
+
+on:
+  pull_request:
+    paths:
+      - 'patches/**'
+      - 'scripts/apply.sh'
+      - 'd455_ovss_producer/**'
+      - '.github/workflows/patches-apply.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - 'scripts/apply.sh'
+      - 'd455_ovss_producer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patches-apply-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apply:
+    name: scripts/apply.sh clean on upstream HEAD
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+        with:
+          persist-credentials: false
+          path: addons
+
+      - name: Clone upstream open_vins @ master
+        run: git clone --depth=1 https://github.com/zauberflote1/open_vins.git upstream
+
+      - name: Apply patches + drop producer
+        run: |
+          cd addons
+          ./scripts/apply.sh "${GITHUB_WORKSPACE}/upstream"
+
+      - name: Verify every patch is applied and nothing drifted
+        run: |
+          cd upstream
+          git status --porcelain=v1 --untracked-files=all > /tmp/dirty.txt
+          if ! [ -s /tmp/dirty.txt ]; then
+            echo "apply.sh produced no changes; patches may be no-ops"
+            exit 1
+          fi
+          # Every modified path must be covered by one of the patches or the producer drop.
+          while IFS= read -r line; do
+            path="${line:3}"
+            case "$path" in
+              ov_init/*|config/rs_d455/*|zstudio/*|tools/d455_ovss_producer/*|Dockerfile|.dockerignore) ;;
+              *) echo "unexpected modification: $path"; exit 1 ;;
+            esac
+          done < /tmp/dirty.txt
+          echo "apply.sh touched only expected paths."
+
+      - name: Dry-run reverse (every patch is reversible)
+        run: |
+          cd upstream
+          for p in "${GITHUB_WORKSPACE}"/addons/patches/*.patch; do
+            git apply --check -R "$p" || { echo "not reversible: $p"; exit 1; }
+          done
