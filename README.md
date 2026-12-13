@@ -186,3 +186,31 @@ other camera viewers and try `./scripts/check-tripod.sh --sudo-camera`.
 This optional mode uses sudo for the local producer and its linked SDK.
 Builds, report writing and stream validation run under your regular account.
 It does not stop macOS camera services or change calibration.
+
+### Linux guest and Docker check on Apple Silicon
+
+For a local Ubuntu guest already configured with Docker and the
+`openvins-d455:v9` image, run the following from the repository root.
+Use `./scripts/apply.sh build/upstream` first if an OpenVINS checkout is
+not already present there, or export `UPSTREAM_DIR`.
+
+```sh
+/usr/bin/python3 scripts/check-linux-camera.py
+```
+
+The host needs Homebrew QEMU, NumPy and a trusted local VM in
+`~/d455_qemu` containing `jammy-arm64.img`, `efi-vars.fd`, `seed.iso` and
+the guest SSH identity `vm_key`. Stop the guest and release other camera
+viewers before running. The script requests sudo for QEMU USB passthrough.
+It boots a temporary disk snapshot, copies EFI variables, forwards guest
+SSH to loopback port 2222 and records the guest host key on first use.
+The container receives the selected D455 device nodes. It uses the image's
+existing producer, which may differ from the current source tree.
+The report under `build/linux-tripod.*` includes the image ID and timing
+checks. A pass covers stationary acquisition only.
+
+To retain the infrared images and IMU data after a passing check, specify
+`--save build/standstill.ovss`. Use a new file name each time. Recordings
+may contain private imagery. The script leaves them local and writes their
+SHA-256 digest to the report. This is a shared-timestamp check, not a
+measurement of the camera-to-IMU time offset.
