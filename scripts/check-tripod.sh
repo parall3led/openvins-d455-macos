@@ -2,6 +2,10 @@
 # Run on the USB host. Docker availability is diagnostic only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case "${1:-}" in
+  ""|--sudo-camera) ;;
+  *) echo "Usage: $0 [--sudo-camera]" >&2; exit 2 ;;
+esac
 umask 077
 mkdir -p build
 log=$(mktemp "$PWD/build/tripod.XXXXXXXX")
@@ -38,5 +42,11 @@ echo "Hardware report: $log"
   fi
   cmake -S d455_ovss_producer -B "$out" "-DOV_CORE_INCLUDE=$UPSTREAM_DIR/ov_core/src" "${opts[@]}"
   cmake --build "$out" --parallel 2
-  "$python" tests/tripod.py "$out/d455_ovss_producer" --ir
+  args=(--ir)
+  if [[ "${1:-}" == --sudo-camera ]]; then
+    echo "Requesting administrator access for the 10-second camera capture only."
+    /usr/bin/sudo -v
+    args+=(--sudo-camera)
+  fi
+  "$python" tests/tripod.py "$PWD/$out/d455_ovss_producer" "${args[@]}"
 ) 2>&1 | tee "$log"

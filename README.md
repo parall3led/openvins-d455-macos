@@ -180,3 +180,9 @@ data, at least five seconds of shared timestamps, monotonic samples near
 30 Hz video and 200 Hz IMU, and plausible stationary motion and gravity.
 These are smoke-test thresholds. A pass does not establish calibration
 accuracy, precise synchronization or tracking performance in motion.
+
+If macOS lists the D455 under USB but the SDK cannot enumerate it, close
+other camera viewers and try `./scripts/check-tripod.sh --sudo-camera`.
+This optional mode uses sudo for the local producer and its linked SDK.
+Builds, report writing and stream validation run under your regular account.
+It does not stop macOS camera services or change calibration.

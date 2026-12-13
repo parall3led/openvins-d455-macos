@@ -53,8 +53,10 @@ def validate(stream):
         raise ValueError("unexpected stationary IMU readings")
 
 
-def capture(binary, ir=False):
+def capture(binary, ir=False, sudo_camera=False):
     command = [binary] + (["--ir"] if ir else [])
+    if sudo_camera:
+        command = ["/usr/bin/sudo", "-n", "--", *command]
     with tempfile.TemporaryFile() as stream:
         with subprocess.Popen(command, stdout=stream) as producer:
             try:
@@ -79,5 +81,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("--ir", action="store_true", help="use the left infrared camera")
+    parser.add_argument("--sudo-camera", action="store_true",
+                        help="use previously authorized sudo for the producer only")
     args = parser.parse_args()
-    capture(args.binary, args.ir)
+    capture(args.binary, args.ir, args.sudo_camera)
