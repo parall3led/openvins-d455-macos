@@ -45,7 +45,7 @@ jobs:
           test -z "$(git -C upstream ls-files --others --exclude-standard)"
           cmp docker/Dockerfile upstream/Dockerfile
           cmp docker/.dockerignore upstream/.dockerignore
-          for src in d455_ovss_producer/{CMakeLists.txt,d455_ovss_producer.cpp}; do
+          for src in d455_ovss_producer/{CMakeLists.txt,d455_ovss_producer.cpp,timing.h}; do
             cmp "$src" "upstream/tools/$src"
           done
 

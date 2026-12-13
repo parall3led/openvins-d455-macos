@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'd455_ovss_producer/**'
+      - 'tests/test_timing.cpp'
       - 'scripts/apply.sh'
       - 'patches/**'
       - '.github/workflows/producer-macos.yml'
@@ -11,6 +12,7 @@ on:
     branches: [main, 'fix/ovss-viewer-ci']
     paths:
       - 'd455_ovss_producer/**'
+      - 'tests/test_timing.cpp'
       - 'scripts/apply.sh'
       - 'patches/**'
       - '.github/workflows/producer-macos.yml'
@@ -55,6 +57,9 @@ jobs:
 
       - name: Build
         run: cmake --build d455_ovss_producer/build --parallel
+
+      - name: Check timing and stereo pairing
+        run: c++ -std=c++17 tests/test_timing.cpp -o build-timing && ./build-timing
 
       - name: Smoke-test --help (device-less)
         shell: bash

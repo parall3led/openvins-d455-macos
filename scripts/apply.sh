@@ -46,7 +46,7 @@ fi
 echo "==> Copying d455_ovss_producer → tools/"
 dest="${UPSTREAM_DIR}/tools/d455_ovss_producer"
 mkdir -p "$dest"
-cp "${HERE}/d455_ovss_producer/"{CMakeLists.txt,d455_ovss_producer.cpp} "$dest/"
+cp "${HERE}/d455_ovss_producer/"{CMakeLists.txt,d455_ovss_producer.cpp,timing.h} "$dest/"
 
 echo "==> Staging Dockerfile + .dockerignore at upstream root"
 cp "${HERE}/docker/Dockerfile"    "${UPSTREAM_DIR}/Dockerfile"

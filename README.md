@@ -20,7 +20,7 @@ patches for the initializer and estimator config.
 
 | Path | What |
 | --- | --- |
-| `d455_ovss_producer/` | **Custom C++ producer** that opens each sensor at the *per-sensor* API (not the bundled pipeline), so IMU stays at its native rate while video streams independently, and writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Thread-safe accel interpolator guards against first-sample extrapolation and hw-clock wraps; frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
+| `d455_ovss_producer/` | **Custom C++ producer** that opens each sensor at the *per-sensor* API (not the bundled pipeline), so IMU stays at its native rate while video streams independently, and writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Buffered gyro samples wait for bracketing accelerometer readings; frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
 | `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Trimmed deps (no `libboost-all-dev`), non-root runtime user, `set -eux` on every `RUN` for honest failure modes. |
 | `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied. |
 | `patches/0001-ov_init-*.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes. |
@@ -112,6 +112,38 @@ d455_ovss_producer | ov_msckf_replay \
 ```
 
 The resulting TUM trajectory can be plotted with `evo_traj` or `ov_eval`.
+
+### Exposure-centered IR and stereo
+
+After rebuilding the producer, choose one of these acquisition modes.
+Stop with Ctrl-C. The OVSS files contain imagery and motion data.
+
+```sh
+d455_ovss_producer --center-ir > left.ovss
+d455_ovss_producer --stereo-ir > stereo.ovss
+```
+
+Both modes add the signed wrapping D400 sensor-minus-frame metadata
+offset (microseconds) to the SDK timestamp once. Missing metadata,
+arrival-time stamps, mixed clock domains and nonmonotonic output fail
+the capture. Plain `--ir` and default color retain SDK video timestamps.
+All modes buffer gyro samples for interpolation between accelerometer
+readings. Gaps over 50 ms and samples outside the retained history are
+discarded. Shutdown reports dropped and still-pending samples.
+
+Stereo emits left (0) and right (1) together only for identical corrected
+timestamps. Frame counts and preview cadence refer to pairs. Check stderr
+for unmatched frames. The stock pinned rs_d455 YAML describes **one color
+camera**. Before IR replay, supply matching IR intrinsics, camera-to-IMU
+timing and transforms, and for stereo set `max_cameras: 2` and
+`use_stereo: true`. With IMU enabled, stderr prints factory gyro-to-camera
+transforms and intrinsics for comparison. Verify axis conventions and
+calibration on the actual rig. The existing guest scripts still use
+`--ir` and the installed container image.
+
+Run the hardware-independent checks with
+`c++ -std=c++17 tests/test_timing.cpp -o build/test_timing && build/test_timing`
+after creating the build directory.
 
 ## Current status
 
