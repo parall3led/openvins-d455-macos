@@ -1,11 +1,15 @@
-# OpenVINS on Intel RealSense D455 — Apple Silicon macOS
+# OpenVINS: ROS-free live VIO on Apple Silicon macOS
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Companion code for running [OpenVINS](https://github.com/rpng/open_vins) (MSCKF-based
-visual-inertial estimator) live against an **Intel RealSense D455** on an Apple
-Silicon Mac. Builds on the ROS-free fork by [zauberflote1](https://github.com/zauberflote1/open_vins),
-which adds the OVSS sensor-stream protocol and a replay binary.
+Integration work to run [OpenVINS](https://github.com/rpng/open_vins) — an
+MSCKF-based visual-inertial estimator — as a **live, ROS-free pipeline** on
+Apple Silicon macOS. Builds on the ROS-free fork by
+[zauberflote1](https://github.com/zauberflote1/open_vins), which adds the OVSS
+binary sensor-stream protocol and a replay binary. This repo adds the
+host-side integration glue: a per-sensor producer against a stereo-inertial
+reference rig, a Dockerfile for the Linux container path, and tuning
+patches for the initializer and estimator config.
 
 > **Visualize an actual run in the browser:** pipe the TUM output of
 > `ov_msckf_replay` through
@@ -16,28 +20,37 @@ which adds the OVSS sensor-stream protocol and a replay binary.
 
 | Path | What |
 | --- | --- |
-| `d455_ovss_producer/` | **Custom C++ producer** that opens the D455 at the *per-sensor* API (not the pipeline) so IMU stays at its native 200 Hz while video streams independently, then writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Thread-safe accel interpolator guards against first-sample extrapolation and hw-clock wraps; frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
-| `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Trimmed deps (no `libboost-all-dev`), non-root runtime user, `set -eux` on every `RUN` for honest failure modes |
-| `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied |
-| `patches/0001-ov_init-relax-min-valid-features-8-to-4.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes |
-| `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerance, GPU flag) |
-| `NEXT_STEPS.md` | Status notes — what works today, what's still drifting, and the Kalibr-calibration path forward |
+| `d455_ovss_producer/` | **Custom C++ producer** that opens each sensor at the *per-sensor* API (not the bundled pipeline), so IMU stays at its native rate while video streams independently, and writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Thread-safe accel interpolator guards against first-sample extrapolation and hw-clock wraps; frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
+| `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Trimmed deps (no `libboost-all-dev`), non-root runtime user, `set -eux` on every `RUN` for honest failure modes. |
+| `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied. |
+| `patches/0001-ov_init-*.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes. |
+| `patches/0002-rs_d455-*.patch` | Reference-rig-specific tuning for the estimator config (propagation window, gravity-tilt tolerance, GPU flag). |
+| `NEXT_STEPS.md` | Status notes — what works today, what's still drifting, and the Kalibr-calibration path forward. |
 
 ## Why this exists
 
-Two things make D455 + OpenVINS on an Apple Silicon Mac annoying:
+Two integration problems make running a live, ROS-free VIO pipeline on
+Apple Silicon macOS painful:
 
-1. **No USB passthrough to Docker on macOS.** Docker Desktop's VM can't attach USB, so you can't run a Linux VIO container against your plugged-in camera directly.
-2. **The RealSense pipeline API throttles IMU to the video sync rate.** Under QEMU USB passthrough, `pipe.start(cfg, cb)` only fires the motion callback — video never arrives. And the sync API (`pipe.wait_for_frames`) does deliver video but synchronises IMU down to ~30 Hz, which is far too slow for OpenVINS's static initializer to detect motion.
+1. **No host-USB passthrough to Docker on macOS.** Docker Desktop's VM can't
+   attach USB, so a Linux VIO container can't see the camera directly — a
+   QEMU Ubuntu VM with USB passthrough is the actual working path.
+2. **The vendor's pipeline API throttles IMU to the video sync rate.** Under
+   QEMU USB passthrough, `pipe.start(cfg, cb)` only fires the motion callback —
+   video never arrives. And the sync API (`pipe.wait_for_frames`) does deliver
+   video but synchronises IMU down to ~30 Hz, far below what OpenVINS's static
+   initializer needs to detect motion.
 
-The fix: run the ROS-free OpenVINS replay binary in a **QEMU Ubuntu VM** with D455 USB passthrough, and feed it from a producer that opens the D455 sensors **individually** — video via the video sensor's callback, motion via the motion sensor's callback — each at its native rate.
+The fix is a **per-sensor producer**: open video and motion sensors
+independently, serve each on its native callback at its native rate, and
+emit a single merged OVSS v1 stream to the replay binary.
 
 ## How it fits together
 
 ```
 ┌────────────────────────── Apple Silicon Mac ─────────────────────────┐
 │                                                                      │
-│   D455 USB  ─────▶  QEMU Ubuntu VM (USB passthrough)                 │
+│   camera USB  ───▶  QEMU Ubuntu VM (USB passthrough)                 │
 │                       │                                              │
 │                       ▼                                              │
 │                     d455_ovss_producer  ──stdout OVSS v1──┐          │
@@ -84,7 +97,7 @@ cmake --build build
 
 ## Run
 
-Inside the container (or on a native Linux host with the D455 attached):
+Inside the container (or on a native Linux host with the camera attached):
 
 ```bash
 d455_ovss_producer | ov_msckf_replay \
@@ -100,6 +113,14 @@ The pipeline initializes, tracks features at ~30 fps, and ingests IMU at
 native rate. Trajectory still drifts — the shipped `kalibr_imucam_chain.yaml`
 is for zauberflote1's unit, not this one. See [`NEXT_STEPS.md`](NEXT_STEPS.md)
 for the Kalibr calibration recipe and the stereo / `libmodal-flow` paths.
+
+## Reference hardware
+
+The reference rig for this work is an Intel RealSense D455 (BMI085 IMU),
+firmware 5.17. Any global-shutter stereo + IMU sensor exposed through the
+same vendor SDK should drop in with minimal changes to
+`d455_ovss_producer.cpp` (the per-sensor profile search is the only
+hardware-specific block).
 
 ## License
 
