@@ -9,7 +9,7 @@ on:
       - 'scripts/apply.sh'
       - '.github/workflows/docker-build.yml'
   push:
-    branches: [main]
+    branches: [main, 'fix/ovss-viewer-ci']
     paths:
       - 'docker/**'
       - 'd455_ovss_producer/**'

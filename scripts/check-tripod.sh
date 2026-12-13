@@ -15,7 +15,7 @@ echo "Hardware report: $log"
   date -u
   git rev-parse --short HEAD
   if [[ -z "${UPSTREAM_DIR:-}" ]]; then
-    for checkout in "$PWD/upstream" "$PWD/../open_vins" "$HOME/Desktop/P-Z Labs/open_vins"; do
+    for checkout in "$PWD/upstream" "$PWD/../open_vins" "$PWD/build/upstream"; do
       if [[ -f "$checkout/ov_core/src/utils/sensor_stream.h" ]]; then
         export UPSTREAM_DIR="$checkout"
         break

@@ -10,7 +10,7 @@ on:
       - 'patches/**'
       - '.github/workflows/ovss-roundtrip.yml'
   push:
-    branches: [main]
+    branches: [main, 'fix/ovss-viewer-ci']
     paths:
       - 'tests/test_ovss*.py'
       - 'tests/tripod.py'

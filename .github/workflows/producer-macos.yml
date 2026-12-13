@@ -8,7 +8,7 @@ on:
       - 'patches/**'
       - '.github/workflows/producer-macos.yml'
   push:
-    branches: [main]
+    branches: [main, 'fix/ovss-viewer-ci']
     paths:
       - 'd455_ovss_producer/**'
       - 'scripts/apply.sh'

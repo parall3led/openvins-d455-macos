@@ -9,7 +9,7 @@ on:
       - 'd455_ovss_producer/**'
       - '.github/workflows/patches-apply.yml'
   push:
-    branches: [main]
+    branches: [main, 'fix/ovss-viewer-ci']
     paths:
       - 'patches/**'
       - 'docker/**'
