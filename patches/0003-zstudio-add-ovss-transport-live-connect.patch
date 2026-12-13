@@ -11,12 +11,13 @@ exposes "OVSS" in the transport dropdown next to ROS 1 / ROS 2.
 
 Upstream: zauberflote1/open_vins @ master (apply with `git apply`).
 ---
- zstudio/src/zstudio/dialogs.py |  2 +-
- zstudio/src/zstudio/sources.py | 85 +++++++++++++++++++++++++++++++++
- 2 files changed, 86 insertions(+), 1 deletion(-)
+ zstudio/src/zstudio/dialogs.py |  33 ++++++++++--
+ zstudio/src/zstudio/sources.py | 116 +++++++++++++++++++++++++++++++++++++++++
+ zstudio/src/zstudio/window.py  |   7 ++-
+ 3 files changed, 151 insertions(+), 5 deletions(-)
 
 diff --git a/zstudio/src/zstudio/dialogs.py b/zstudio/src/zstudio/dialogs.py
-index 3164fb4..aa12ed3 100644
+index 3164fb4..624f7d6 100644
 --- a/zstudio/src/zstudio/dialogs.py
 +++ b/zstudio/src/zstudio/dialogs.py
 @@ -50,7 +50,7 @@ class SourceDialog(QDialog):
@@ -28,11 +29,130 @@ index 3164fb4..aa12ed3 100644
          self.transport.setCurrentText(settings.transport)
          form.addRow("Transport", self.transport)
          self.camera_name = QLineEdit(settings.camera_name)
+@@ -73,6 +73,12 @@ class SourceDialog(QDialog):
+             field.setMinimumWidth(340)
+             self.fields[key] = field
+             form.addRow(title, field)
++        self.endpoint = QLineEdit()
++        self.endpoint.setPlaceholderText("tcp://127.0.0.1:9000")
++        if settings.transport == "OVSS":
++            self.endpoint.setText(settings.image_topic)
++            self.fields["image_topic"].setCurrentText(SourceSettings().image_topic)
++        form.addRow("TCP endpoint", self.endpoint)
+         self.discover_button = QPushButton("Discover published topics")
+         self.discover_button.clicked.connect(self._discover)
+         form.addRow("ROS graph", self.discover_button)
+@@ -88,7 +94,26 @@ class SourceDialog(QDialog):
+         )
+         note.setWordWrap(True)
+         form.addRow(note)
+-        tabs.addTab(page, "Topics")
++        tabs.addTab(page, "Connection")
++        connection_form = form
++        ros_fields = [self.reliable_images, self.discover_button, *self.fields.values()]
++        ros_note = note
++
++        def update_transport(name):
++            ovss = name == "OVSS"
++            for field in [self.endpoint, *ros_fields]:
++                visible = ovss if field is self.endpoint else not ovss
++                field.setVisible(visible)
++                connection_form.labelForField(field).setVisible(visible)
++            self.discovery_status.setVisible(not ovss)
++            ros_note.setVisible(not ovss)
++            subtitle.setText(
++                "View camera and IMU data from an OVSS v1 TCP server. Recording requires ROS."
++                if ovss else "View topics live, then record with the default OpenVINS TrackKLT frontend."
++            )
++
++        self.transport.currentTextChanged.connect(update_transport)
++        update_transport(settings.transport)
+         page = QWidget()
+         form = QFormLayout(page)
+         form.setContentsMargins(18, 20, 18, 20)
+@@ -173,7 +198,7 @@ class SourceDialog(QDialog):
+         note.setWordWrap(True)
+         extra_layout.addWidget(note)
+         tabs.addTab(page, "Additional cameras")
+-        for camera in settings.camera_sources()[1:]:
++        for camera in settings.extra_cameras:
+             self._add_camera(camera)
+         page = QWidget()
+         form = QFormLayout(page)
+@@ -216,6 +241,8 @@ class SourceDialog(QDialog):
+             else field.value()
+             for key, field in self.fields.items()
+         }
++        if self.transport.currentText() == "OVSS":
++            values["image_topic"] = self.endpoint.text().strip()
+         values["readout_s"] /= 1000
+         values["exposure_s"] /= 1000
+         return SourceSettings(
 diff --git a/zstudio/src/zstudio/sources.py b/zstudio/src/zstudio/sources.py
-index 0b5ac56..5812c84 100644
+index 0b5ac56..c1eaeb2 100644
 --- a/zstudio/src/zstudio/sources.py
 +++ b/zstudio/src/zstudio/sources.py
-@@ -284,6 +284,8 @@ class RosSource(QThread):
+@@ -1,9 +1,11 @@
+ """Optional ROS transports. The desktop and record viewer never import ROS at startup."""
+
+ from collections import deque
++from contextlib import closing, suppress
+ from dataclasses import dataclass, field
+ from threading import Lock
+ import os
++import socket
+ import time
+
+ import numpy as np
+@@ -12,6 +14,29 @@ from PyQt5.QtGui import QImage
+ from .model import Camera, Frame, POINT_DTYPE
+
+
++def parse_ovss_endpoint(endpoint):
++    """Parse a TCP authority, including bracketed IPv6 and legacy bare host:port."""
++    import re
++    from ipaddress import IPv6Address
++
++    message = "Enter an OVSS endpoint such as tcp://127.0.0.1:9000."
++    match = re.fullmatch(
++        r"(?:tcp://)?(?:([a-zA-Z0-9._-]+)|\[([0-9a-fA-F:.]+)\]):([0-9]{1,5})",
++        endpoint.strip(),
++    )
++    if not match:
++        raise ValueError(message)
++    host, ipv6, port = match.groups()
++    if not 1 <= int(port) <= 65535:
++        raise ValueError(message)
++    if ipv6:
++        try:
++            host = str(IPv6Address(ipv6))
++        except ValueError as error:
++            raise ValueError(message) from error
++    return host, int(port)
++
++
+ @dataclass
+ class SourceSettings:
+     transport: str = "ROS 2"
+@@ -48,6 +73,9 @@ class SourceSettings:
+             cameras.append({**primary, "camera_name": f"Camera {index:02d}", **extra})
+         if len(cameras) > 16:
+             raise ValueError("A recording supports at most 16 cameras.")
++        if self.transport == "OVSS":
++            parse_ovss_endpoint(self.image_topic)
++            return cameras
+         if len({cam["image_topic"] for cam in cameras}) != len(cameras):
+             raise ValueError("Choose a different image topic for each camera.")
+         for cam in cameras:
+@@ -158,6 +186,7 @@ class RosSource(QThread):
+         super().__init__(parent)
+         self.settings = settings
+         self.lock = Lock()
++        self._ovss_socket = None
+         self.imu = deque(maxlen=16000)
+         self.camera_settings = settings.camera_sources()
+         self.cameras = [
+@@ -284,6 +313,8 @@ class RosSource(QThread):
          try:
              if self.settings.transport == "ROS 2":
                  self._ros2()
@@ -41,96 +161,127 @@ index 0b5ac56..5812c84 100644
              else:
                  self._ros1()
          except ImportError as error:
-@@ -397,6 +399,89 @@ class RosSource(QThread):
+@@ -397,6 +428,91 @@ class RosSource(QThread):
              for subscriber in subscribers:
                  subscriber.unregister()
- 
+
++    def requestInterruption(self):
++        super().requestInterruption()
++        # Wake buffered reads even when the producer stalls mid-frame.
++        with self.lock:
++            if self._ovss_socket is not None:
++                with suppress(OSError):
++                    self._ovss_socket.shutdown(socket.SHUT_RDWR)
++
 +    def _ovss(self):
-+        """OVSS v1 sensor stream over TCP. settings.image_topic = 'tcp://host:port'."""
-+        import socket
++        host, port = parse_ovss_endpoint(self.settings.image_topic)
++        self.state.emit(f"OVSS · connecting to {self.settings.image_topic}")
++        deadline = time.monotonic() + 30
++        while not self.isInterruptionRequested():
++            try:
++                sock = socket.create_connection((host, port), timeout=1.0)
++            except OSError as error:
++                if self.isInterruptionRequested():
++                    return
++                if time.monotonic() >= deadline:
++                    raise ConnectionError(f"OVSS connection failed ({error})") from error
++                self.msleep(250)
++                continue
++            with closing(sock):
++                with self.lock:
++                    if self.isInterruptionRequested():
++                        return
++                    self._ovss_socket = sock
++                try:
++                    sock.settimeout(None)
++                    self.state.emit("OVSS · connected · waiting for header")
++                    with sock.makefile("rb", buffering=1024 * 1024) as stream:
++                        self._read_ovss(stream)
++                except (EOFError, OSError):
++                    if not self.isInterruptionRequested():
++                        raise
++                finally:
++                    with self.lock:
++                        self._ovss_socket = None
++            return
++
++    def _read_ovss(self, stream):
 +        from .stream import read_sensor_stream
 +
-+        endpoint = self.settings.image_topic
-+        if endpoint.startswith("tcp://"):
-+            endpoint = endpoint[6:]
-+        if ":" not in endpoint:
-+            raise ValueError("OVSS endpoint must be tcp://host:port")
-+        host, port = endpoint.rsplit(":", 1)
-+        port = int(port)
-+
-+        # Blocking connect with retries so UI shows progress.
-+        self.state.emit(f"OVSS · connecting to {host}:{port}")
-+        sock = None
-+        for _ in range(60):
++        for kind, payload in read_sensor_stream(stream):
 +            if self.isInterruptionRequested():
-+                return
-+            try:
-+                sock = socket.create_connection((host, port), timeout=3.0)
 +                break
-+            except OSError:
-+                self.msleep(500)
-+        if sock is None:
-+            raise ConnectionError(f"could not connect to {host}:{port}")
-+        sock.settimeout(None)
-+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-+        self.state.emit("OVSS · connected · waiting for header")
-+
-+        fileobj = sock.makefile("rb", buffering=1024 * 1024)
-+        try:
-+            for kind, payload in read_sensor_stream(fileobj):
-+                if self.isInterruptionRequested():
-+                    break
-+                if kind == "camera":
-+                    cam_index = int(payload["cam"])
-+                    if cam_index < len(self.cameras):
-+                        cam = Camera(
-+                            width=int(payload["width"]),
-+                            height=int(payload["height"]),
-+                            k=list(payload["k"]),
-+                            d=(list(payload["d"]) + [0.0] * 4)[:4],
-+                            fisheye=int(payload["model"]) == 1,
-+                            tr=float(payload["readout_s"]),
-+                            rolling=float(payload["readout_s"]) > 0.0,
++            if kind == "camera":
++                cam_index = int(payload["cam"])
++                if cam_index < len(self.cameras):
++                    cam = Camera(
++                        width=int(payload["width"]),
++                        height=int(payload["height"]),
++                        k=list(payload["k"]),
++                        d=(list(payload["d"]) + [0.0] * 4)[:4],
++                        fisheye=int(payload["model"]) == 1,
++                        tr=float(payload["readout_s"]),
++                        rolling=float(payload["readout_s"]) > 0.0,
++                    )
++                    with self.lock:
++                        self.cameras[cam_index].update(camera=cam, info=True)
++            elif kind == "imu":
++                t, wx, wy, wz, ax, ay, az, temp = payload
++                sample = (t, wx, wy, wz, ax, ay, az, temp if np.isfinite(temp) else 0.0)
++                if np.isfinite(sample[:7]).all():
++                    with self.lock:
++                        self.imu.append(sample)
++                        self.imu_received_at = time.monotonic()
++            elif kind == "frame":
++                cam_index = int(payload["cam"])
++                if cam_index < len(self.cameras):
++                    pixels = np.ascontiguousarray(payload["pixels"])
++                    h, w = pixels.shape
++                    image = QImage(pixels.data, w, h, w, QImage.Format_Grayscale8).copy()
++                    with self.lock:
++                        cam = self.cameras[cam_index]
++                        cam.update(
++                            image=image,
++                            image_stamp=float(payload["t"]),
++                            received_at=time.monotonic(),
++                            frame_id=f"ovss_cam{cam_index}",
 +                        )
-+                        with self.lock:
-+                            self.cameras[cam_index].update(camera=cam, info=True)
-+                elif kind == "imu":
-+                    t, wx, wy, wz, ax, ay, az, temp = payload
-+                    sample = (t, wx, wy, wz, ax, ay, az, temp if np.isfinite(temp) else 0.0)
-+                    if np.isfinite(sample[:7]).all():
-+                        with self.lock:
-+                            self.imu.append(sample)
-+                            self.imu_received_at = time.monotonic()
-+                elif kind == "frame":
-+                    cam_index = int(payload["cam"])
-+                    if cam_index < len(self.cameras):
-+                        pixels = np.ascontiguousarray(payload["pixels"])
-+                        h, w = pixels.shape
-+                        image = QImage(pixels.data, w, h, w, QImage.Format_Grayscale8).copy()
-+                        with self.lock:
-+                            cam = self.cameras[cam_index]
-+                            cam.update(
-+                                image=image,
-+                                image_stamp=float(payload["t"]),
-+                                received_at=time.monotonic(),
-+                                frame_id=f"ovss_cam{cam_index}",
-+                            )
-+                            cam["image_times"].append(float(payload["t"]))
-+                elif kind == "end":
-+                    break
-+        finally:
-+            try:
-+                fileobj.close()
-+            except Exception:
-+                pass
-+            try:
-+                sock.close()
-+            except Exception:
-+                pass
++                        cam["image_times"].append(float(payload["t"]))
++            elif kind == "end":
++                break
 +
- 
+
  class TopicDiscovery(QThread):
      found = pyqtSignal(object)
---
-2.43.0
-
+diff --git a/zstudio/src/zstudio/window.py b/zstudio/src/zstudio/window.py
+index 9c0aea6..1e83c74 100644
+--- a/zstudio/src/zstudio/window.py
++++ b/zstudio/src/zstudio/window.py
+@@ -1635,7 +1635,7 @@ class StudioWindow(QMainWindow):
+         if dialog.exec_() != QDialog.Accepted:
+             return
+         settings = dialog.settings()
+-        if not all(
++        if settings.transport != "OVSS" and not all(
+             (
+                 settings.image_topic,
+                 settings.info_topic,
+@@ -1800,7 +1800,7 @@ class StudioWindow(QMainWindow):
+             (healthy and snapshot["info"] and not self.job_active)
+             or self.capture_active
+         )
+-        if self.capture_finishing:
++        if self.capture_finishing or self.source_settings.transport == "OVSS":
+             self.capture_button.setEnabled(False)
+         self.metric_values[0].setText(str(len(points)))
+         self.metric_notes[0].setText(
+@@ -2078,6 +2078,9 @@ class StudioWindow(QMainWindow):
+     def start_capture(self, path):
+         if self.source is None or self.capture_active or self.job_active:
+             return
++        if self.source_settings.transport == "OVSS":
++            self.notify("OVSS supports live viewing. Recording requires ROS.", True)
++            return
+         try:
+             program, args = capture_command(
+                 find_executable("ov_zcalib_capture"), self.source_settings, path

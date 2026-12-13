@@ -9,12 +9,14 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+UPSTREAM_REF="${UPSTREAM_REF:-420c5657bc104211beaa9c01a94e0fbffd14e0cb}"
 UPSTREAM_URL="https://github.com/zauberflote1/open_vins.git"
 UPSTREAM_DIR="${1:-${HERE}/../open_vins}"
 
 if [[ ! -e "${UPSTREAM_DIR}/.git" ]]; then
   echo "==> Cloning ${UPSTREAM_URL} → ${UPSTREAM_DIR}"
-  git clone "${UPSTREAM_URL}" "${UPSTREAM_DIR}"
+  git clone --no-checkout "${UPSTREAM_URL}" "${UPSTREAM_DIR}"
+  git -C "${UPSTREAM_DIR}" checkout --detach "${UPSTREAM_REF}"
 else
   echo "==> Reusing existing checkout at ${UPSTREAM_DIR}"
 fi
@@ -22,11 +24,11 @@ fi
 UPSTREAM_DIR="$(cd "${UPSTREAM_DIR}" && pwd)"
 cd "${UPSTREAM_DIR}"
 
+pending=()
 for patch in "${HERE}"/patches/*.patch; do
   base="$(basename "${patch}")"
   if git apply --check "${patch}" 2>/dev/null; then
-    echo "==> Applying ${base}"
-    git apply "${patch}"
+    pending+=("${patch}")
   elif git apply --check -R "${patch}" 2>/dev/null; then
     echo "==> ${base} already applied — skipping"
   else
@@ -36,6 +38,10 @@ for patch in "${HERE}"/patches/*.patch; do
     exit 1
   fi
 done
+
+if (( ${#pending[@]} )); then
+  git apply "${pending[@]}"
+fi
 
 echo "==> Copying d455_ovss_producer → tools/"
 dest="${UPSTREAM_DIR}/tools/d455_ovss_producer"

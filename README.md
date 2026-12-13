@@ -25,6 +25,7 @@ patches for the initializer and estimator config.
 | `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied. |
 | `patches/0001-ov_init-*.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes. |
 | `patches/0002-rs_d455-*.patch` | Reference-rig-specific tuning for the estimator config (propagation window, gravity-tilt tolerance, GPU flag). |
+| `patches/0003-zstudio-*.patch` | OVSS live preview in the zstudio connection dialog. |
 | `NEXT_STEPS.md` | Status notes — what works today, what's still drifting, and the Kalibr-calibration path forward. |
 
 ## Why this exists
@@ -68,7 +69,7 @@ emit a single merged OVSS v1 stream to the replay binary.
 
 ### With Docker (recommended on Linux; works on Mac inside a QEMU Ubuntu VM)
 
-One script stages an upstream `open_vins` checkout, applies both patches, drops
+One script stages an upstream `open_vins` checkout, applies all three patches, drops
 the producer in under `tools/`, and copies the Dockerfile up to the build root:
 
 ```bash
@@ -81,7 +82,10 @@ docker build -t openvins-d455 .
 ```
 
 `apply.sh` is idempotent — already-applied patches are detected and skipped,
-so re-running after a pull is safe.
+and the script checks all pending patches before applying any. Fresh clones
+use OpenVINS revision `420c5657bc104211beaa9c01a94e0fbffd14e0cb`.
+Existing checkouts retain their current revision. To check upstream changes,
+run `UPSTREAM_REF=HEAD ./scripts/apply.sh "$(mktemp -d)/open_vins"`.
 
 ### Native macOS (producer only)
 
@@ -89,8 +93,10 @@ The producer itself builds standalone on macOS against a locally-built
 `librealsense` — useful for debugging the stream without launching the VM:
 
 ```bash
-cd d455_ovss_producer
-cmake -S . -B build -DREALSENSE_DIR=$HOME/realsense_build/librealsense
+./scripts/apply.sh ../open_vins
+cmake -S d455_ovss_producer -B build \
+  -DOV_CORE_INCLUDE="$PWD/../open_vins/ov_core/src" \
+  -DREALSENSE_DIR="$HOME/realsense_build/librealsense"
 cmake --build build
 ./build/d455_ovss_producer --ir --width 640 --height 480 --fps 30 > stream.ovss
 ```
@@ -129,6 +135,15 @@ MIT — see [`LICENSE`](LICENSE). The producer `#include`s headers from
 GPLv3 — the combined binary therefore inherits GPLv3. The sources in this repo
 are MIT so they can be reused independently.
 
+## Live preview in zstudio
+
+In the patched studio, choose **Connect → OVSS** and enter the TCP endpoint of
+a server that sends an OVSS v1 header to each new client, for example
+`tcp://127.0.0.1:9000`. The producer writes binary data to stdout. It needs a
+separate TCP relay for this connection. The preview uses the stream's camera
+intrinsics and displays incoming frames and IMU samples. Recording is available
+with the ROS transports.
+
 ## Native checks on macOS
 
 Use a disposable upstream checkout. Staging applies all three patches (including
@@ -144,9 +159,11 @@ cmake -S d455_ovss_producer -B build \
 cmake --build build
 python3 tests/test_ovss_roundtrip.py
 python3 tests/test_ovss_live.py
+python3 tests/test_ovss_live.py --tcp
 ```
 
-The live test uses synthetic records and a loopback TCP listener. For a physical
+The headless suite exercises the receiver and connection dialog. The separate
+`--tcp` check opens a loopback listener. For a physical
 check, confirm the D455 is the only RealSense device listed by
 `rs-enumerate-devices -s`. Leave it stationary on a tripod and run
 `python3 tests/tripod.py build/d455_ovss_producer`. The check records ten seconds

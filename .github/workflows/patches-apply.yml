@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'patches/**'
+      - 'docker/**'
       - 'scripts/apply.sh'
       - 'd455_ovss_producer/**'
       - '.github/workflows/patches-apply.yml'
@@ -11,8 +12,10 @@ on:
     branches: [main]
     paths:
       - 'patches/**'
+      - 'docker/**'
       - 'scripts/apply.sh'
       - 'd455_ovss_producer/**'
+      - '.github/workflows/patches-apply.yml'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +27,7 @@ concurrency:
 
 jobs:
   apply:
-    name: scripts/apply.sh clean on upstream HEAD
+    name: Verify staging and patch reversibility
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -32,21 +35,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           persist-credentials: false
-          path: addons
 
-      - name: Clone upstream open_vins @ master
-        run: git clone --depth=1 https://github.com/zauberflote1/open_vins.git upstream
-
-      - name: Apply patches + drop producer
+      - name: Stage upstream and check repeatability
         run: |
-          cd addons
-          ./scripts/apply.sh "${GITHUB_WORKSPACE}/upstream"
+          ./scripts/apply.sh "$GITHUB_WORKSPACE/upstream"
+          git -C upstream add -A
+          ./scripts/apply.sh "$GITHUB_WORKSPACE/upstream"
+          git -C upstream diff --exit-code
+          test -z "$(git -C upstream ls-files --others --exclude-standard)"
+          cmp docker/Dockerfile upstream/Dockerfile
+          cmp docker/.dockerignore upstream/.dockerignore
+          for src in d455_ovss_producer/{CMakeLists.txt,d455_ovss_producer.cpp}; do
+            cmp "$src" "upstream/tools/$src"
+          done
 
       - name: Verify every patch is applied and nothing drifted
         run: |
           cd upstream
-          git status --porcelain=v1 --untracked-files=all > /tmp/dirty.txt
-          if ! [ -s /tmp/dirty.txt ]; then
+          git status --porcelain=v1 --untracked-files=all > "$RUNNER_TEMP/dirty.txt"
+          if ! [ -s "$RUNNER_TEMP/dirty.txt" ]; then
             echo "apply.sh produced no changes; patches may be no-ops"
             exit 1
           fi
@@ -57,12 +64,12 @@ jobs:
               ov_init/*|config/rs_d455/*|zstudio/*|tools/d455_ovss_producer/*|Dockerfile|.dockerignore) ;;
               *) echo "unexpected modification: $path"; exit 1 ;;
             esac
-          done < /tmp/dirty.txt
+          done < "$RUNNER_TEMP/dirty.txt"
           echo "apply.sh touched only expected paths."
 
       - name: Dry-run reverse (every patch is reversible)
         run: |
           cd upstream
-          for p in "${GITHUB_WORKSPACE}"/addons/patches/*.patch; do
+          for p in "${GITHUB_WORKSPACE}"/patches/*.patch; do
             git apply --check -R "$p" || { echo "not reversible: $p"; exit 1; }
           done

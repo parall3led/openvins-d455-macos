@@ -15,6 +15,7 @@ on:
       - 'd455_ovss_producer/**'
       - 'patches/**'
       - 'scripts/apply.sh'
+      - '.github/workflows/docker-build.yml'
   schedule:
     # Weekly rebuild to catch upstream drift (apt, librealsense, open_vins).
     - cron: '17 6 * * 1'
@@ -38,7 +39,11 @@ jobs:
           persist-credentials: false
 
       - name: Stage upstream + apply patches + drop producer
-        run: ./scripts/apply.sh "${GITHUB_WORKSPACE}/upstream"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            export UPSTREAM_REF=HEAD
+          fi
+          ./scripts/apply.sh "$GITHUB_WORKSPACE/upstream"
 
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
 
@@ -55,8 +60,8 @@ jobs:
 
       - name: Smoke-test the image boots and exposes the expected binaries
         run: |
-          docker run --rm --entrypoint sh openvins-d455:ci -c '
+          docker run --rm --entrypoint sh openvins-d455:ci -ec '
             command -v ov_msckf_replay
-            command -v d455_ovss_producer
+            d455_ovss_producer --help
             ov_msckf_replay --capabilities
           '

@@ -1,4 +1,4 @@
-name: OVSS v1 wire-format roundtrip
+name: OVSS wire format and live receiver
 
 on:
   pull_request:
@@ -13,6 +13,7 @@ on:
       - 'tests/test_ovss*.py'
       - 'scripts/apply.sh'
       - 'patches/**'
+      - '.github/workflows/ovss-roundtrip.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,14 +26,14 @@ concurrency:
 jobs:
   roundtrip:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
+    env:
+      UPSTREAM_DIR: ${{ github.workspace }}/upstream
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
         with:
           persist-credentials: false
-
-      - name: Clone upstream (for zstudio.stream reader/writer)
-        run: git clone --depth=1 https://github.com/zauberflote1/open_vins.git upstream
 
       - name: Apply patches (roundtrip must still pass after our deltas)
         run: ./scripts/apply.sh "${GITHUB_WORKSPACE}/upstream"
@@ -44,9 +45,11 @@ jobs:
       - name: Install test dependencies
         run: pip install --no-cache-dir 'numpy>=1.24,<3' 'PyQt5>=5.15,<6'
 
-      - name: Run roundtrip
-        env:
-          UPSTREAM_DIR: ${{ github.workspace }}/upstream
+      - name: Roundtrip and headless receiver
         run: |
           python tests/test_ovss_roundtrip.py
           python tests/test_ovss_live.py
+
+      - name: TCP loopback
+        timeout-minutes: 1
+        run: python tests/test_ovss_live.py --tcp

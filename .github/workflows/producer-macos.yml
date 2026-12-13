@@ -4,11 +4,16 @@ on:
   pull_request:
     paths:
       - 'd455_ovss_producer/**'
+      - 'scripts/apply.sh'
+      - 'patches/**'
       - '.github/workflows/producer-macos.yml'
   push:
     branches: [main]
     paths:
       - 'd455_ovss_producer/**'
+      - 'scripts/apply.sh'
+      - 'patches/**'
+      - '.github/workflows/producer-macos.yml'
   workflow_dispatch:
 
 permissions:
@@ -34,16 +39,10 @@ jobs:
 
       - name: Install librealsense (Homebrew)
         run: |
-          brew update
           brew install librealsense cmake
 
-      - name: Vendor the OVSS header
-        run: |
-          # The producer includes ov_core/src/utils/sensor_stream.h from upstream.
-          # Clone upstream shallowly and point REALSENSE_DIR at the brew prefix,
-          # OV_CORE_INCLUDE at the vendored header dir.
-          git clone --depth=1 https://github.com/zauberflote1/open_vins.git upstream
-          echo "OV_CORE_INCLUDE=${GITHUB_WORKSPACE}/upstream/ov_core/src" >> "$GITHUB_ENV"
+      - name: Stage matching OpenVINS headers
+        run: ./scripts/apply.sh "$GITHUB_WORKSPACE/upstream"
 
       - name: Configure
         run: |
@@ -52,12 +51,13 @@ jobs:
           # expects a from-source build tree).
           cmake -S d455_ovss_producer -B d455_ovss_producer/build \
             -DCMAKE_PREFIX_PATH="$(brew --prefix librealsense)" \
-            -DOV_CORE_INCLUDE="${OV_CORE_INCLUDE}"
+            -DOV_CORE_INCLUDE="$GITHUB_WORKSPACE/upstream/ov_core/src"
 
       - name: Build
         run: cmake --build d455_ovss_producer/build --parallel
 
       - name: Smoke-test --help (device-less)
+        shell: bash
         timeout-minutes: 1
         run: |
           ./d455_ovss_producer/build/d455_ovss_producer --help 2>&1 | tee help.out
