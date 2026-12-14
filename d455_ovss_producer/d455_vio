@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# d455_vio -- run OpenVINS on a D455 with a calibration that matches the
+# cameras actually streamed.
+#
+#   d455_vio [options] [-- producer options]
+#
+#   --stereo        IR-left + IR-right as two time-synchronized cameras
+#                   (default: IR-left only). The pinned OpenVINS fork has
+#                   stereo matching disabled, so each camera tracks its own
+#                   features; use_stereo stays off unless you --set it.
+#   --calib FILE    Kalibr camchain-imucam to use (e.g. Kalibr's output) instead
+#                   of the device's own calibration. IMU axes must be "frd".
+#   --record FILE   also save the live sensor stream (and FILE.kalibr.yaml)
+#   --replay FILE   run on a recorded stream instead of the camera; uses
+#                   FILE.kalibr.yaml unless --calib is given
+#   --tum FILE      trajectory output        (default: $TMPDIR/d455_traj.tum)
+#   --results FILE  OpenVINS result stream   (default: $TMPDIR/d455_results.ovvr)
+#   --set KEY=VAL   override one estimator_config.yaml key (repeatable)
+#   --keep-config   keep the generated config directory and print its path
+#
+# The base config is $OPENVINS_CONFIG (default /opt/openvins/config/rs_d455).
+# Each run copies it, writes the camera chain for this device, sets the camera
+# count and camera sync, and declares the D455's global shutters. Ctrl-C stops the
+# camera; the estimator then finishes the frames it has and exits cleanly.
+set -euo pipefail
+
+producer=${D455_PRODUCER:-d455_ovss_producer}
+replay_bin=${OV_REPLAY:-ov_msckf_replay}
+base=${OPENVINS_CONFIG:-/opt/openvins/config/rs_d455}
+tmp=${TMPDIR:-/tmp}
+stereo=0 calib= record= replay= keep=0
+tum="$tmp/d455_traj.tum" results="$tmp/d455_results.ovvr"
+overrides=() extra=()
+
+die() { echo "d455_vio: $*" >&2; exit 2; }
+need() { [[ $# -ge 2 && -n $2 ]] || die "$1 needs a value"; }
+
+while (($#)); do
+  case $1 in
+    --stereo) stereo=1 ;;
+    --calib) need "$@"; calib=$2; shift ;;
+    --record) need "$@"; record=$2; shift ;;
+    --replay) need "$@"; replay=$2; shift ;;
+    --tum) need "$@"; tum=$2; shift ;;
+    --results) need "$@"; results=$2; shift ;;
+    --set) need "$@"; [[ $2 == *=* ]] || die "--set wants KEY=VALUE"; overrides+=("$2"); shift ;;
+    --keep-config) keep=1 ;;
+    -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
+    --) shift; extra=("$@"); break ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[[ -z $replay || -z $record ]] || die "--record and --replay are exclusive"
+[[ -f $base/estimator_config.yaml ]] || die "no estimator_config.yaml in $base (set OPENVINS_CONFIG)"
+if [[ -n $replay ]]; then
+  [[ -f $replay ]] || die "no such stream: $replay"
+  [[ -n $calib ]] || calib="$replay.kalibr.yaml"
+  [[ -f $calib ]] || die "replay needs the calibration it was recorded with: $calib (or pass --calib)"
+fi
+
+ncam=$((stereo ? 2 : 1))
+cams=(--imu-frame frd)
+if ((stereo)); then cams+=(--stereo); else cams+=(--ir); fi
+
+cfg=$(mktemp -d "$tmp/d455_cfg.XXXXXX")
+if ((!keep)); then trap 'rm -rf "$cfg"' EXIT; fi
+cp -R "$base"/. "$cfg"/
+chain="$cfg/kalibr_imucam_chain.yaml"
+if [[ -n $calib ]]; then
+  [[ -f $calib ]] || die "no such calibration: $calib"
+  cp "$calib" "$chain"
+else
+  "$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"} --write-calib "$chain"
+fi
+found=$(grep -cE '^cam[0-9]+:' "$chain" || true)
+((found >= ncam)) || die "calibration has $found camera(s); this run streams $ncam"
+
+estimator="$cfg/estimator_config.yaml"
+set_key() {
+  local key=$1 value=$2
+  if grep -qE "^$key:" "$estimator"; then
+    sed -i.bak -E "s|^$key:.*|$key: $value|" "$estimator" && rm -f "$estimator.bak"
+  else
+    printf '%s: %s\n' "$key" "$value" >>"$estimator"
+  fi
+}
+set_key max_cameras "$ncam"
+set_key use_stereo false  # forced off by the fork anyway; avoids its R&D warning
+if ((stereo)); then set_key force_camera_sync true; fi
+for ((i = 0; i < ncam; i++)); do set_key "cam${i}_shutter" '"global"'; done
+for kv in ${overrides[@]+"${overrides[@]}"}; do set_key "${kv%%=*}" "${kv#*=}"; done
+if ((keep)); then echo "d455_vio: config in $cfg" >&2; fi
+
+if [[ -n $replay ]]; then
+  echo "d455_vio: replaying $replay with $ncam camera(s)" >&2
+  "$replay_bin" "$estimator" --tum "$tum" <"$replay" >"$results"
+else
+  if [[ -n $record ]]; then
+    cp "$chain" "$record.kalibr.yaml"
+    sink=(tee -i "$record")
+  else
+    sink=(cat)
+  fi
+  echo "d455_vio: streaming $ncam camera(s); Ctrl-C to stop" >&2
+  # Only the producer reacts to Ctrl-C; it ends the stream so the estimator
+  # drains its queue and writes a complete trajectory and result stream.
+  trap ':' INT
+  "$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"} | "${sink[@]}" |
+    (trap '' INT; exec "$replay_bin" "$estimator" --tum "$tum") >"$results"
+fi
+
+poses=$(grep -vc '^#' "$tum" 2>/dev/null || true)
+echo "d455_vio: ${poses:-0} poses in $tum; estimator results in $results" >&2
