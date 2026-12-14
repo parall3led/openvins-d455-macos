@@ -14,20 +14,32 @@
 // path, motion via the motion sensor's start-with-callback path, each at native
 // rate.
 //
+// Infrared (--ir, --stereo) turns the D455's dot projector off unless --emitter
+// is given: the projected pattern moves with the camera, so features tracked on
+// it break the static-scene assumption of VIO.
+//
+// --write-calib FILE writes a Kalibr camchain-imucam for exactly the cameras
+// selected (and the --imu-frame chosen) from the device's own calibration, then
+// exits without streaming. Use it as relative_config_imucam for OpenVINS.
+//
 // Build: see CMakeLists.txt (links against realsense2).
-// Usage: d455_ovss_producer [--ir] [--width W] [--height H] [--fps F]
+// Usage: d455_ovss_producer --help
 
 #include <librealsense2/rs.hpp>
 
+#include "device_calib.h"
+#include "kalibr_chain.h"
 #include "utils/sensor_stream.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -99,7 +111,9 @@ int main(int argc, char **argv) {
 
   int video_w = 848, video_h = 480, video_fps = 30;
   int gyro_fps = 200, accel_fps = 250;
-  bool use_ir = false;
+  bool use_ir = false, stereo = false, keep_emitter = false;
+  d455::ImuFrame imu_frame = d455::ImuFrame::Optical;
+  std::string calib_path;   // --write-calib: write Kalibr chain and exit
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
   size_t preview_every = 10;
   bool want_imu = true;
@@ -107,6 +121,17 @@ int main(int argc, char **argv) {
     std::string a = argv[i];
     if (a == "--ir")
       use_ir = true;
+    else if (a == "--stereo")
+      use_ir = stereo = true;
+    else if (a == "--emitter")
+      keep_emitter = true;
+    else if (a == "--imu-frame" && i + 1 < argc) {
+      if (!d455::parse_imu_frame(argv[++i], imu_frame)) {
+        std::fprintf(stderr, "--imu-frame must be 'optical' or 'frd'\n");
+        return 2;
+      }
+    } else if (a == "--write-calib" && i + 1 < argc)
+      calib_path = argv[++i];
     else if (a == "--no-imu")
       want_imu = false;
     else if (a == "--width" && i + 1 < argc)
@@ -121,10 +146,27 @@ int main(int argc, char **argv) {
       preview_every = static_cast<size_t>(std::max(1, std::atoi(argv[++i])));
     else if (a == "--help" || a == "-h") {
       std::fprintf(stderr,
-                   "d455_ovss_producer [--ir] [--no-imu] [--width W] [--height H] [--fps F]\n"
-                   "                   [--preview PATH.pgm] [--preview-every N]\n");
+                   "d455_ovss_producer [--ir | --stereo] [--emitter] [--no-imu] [--imu-frame optical|frd]\n"
+                   "                   [--width W] [--height H] [--fps F]\n"
+                   "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
+                   "\n"
+                   "  --ir             IR-left (cam0) instead of color\n"
+                   "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
+                   "  --emitter        keep the IR dot projector on (off by default for IR)\n"
+                   "  --imu-frame F    optical: x right, y down, z forward (librealsense, default)\n"
+                   "                   frd: x forward, y right, z down (upright camera reads -z,\n"
+                   "                   the level reference of the OpenVINS fork's static init)\n"
+                   "  --write-calib F  write a Kalibr camchain-imucam for the selected cameras and\n"
+                   "                   IMU frame from the device's calibration, then exit\n");
       return 0;
+    } else {
+      std::fprintf(stderr, "d455_ovss_producer: unknown option or missing value: %s (see --help)\n", a.c_str());
+      return 2;
     }
+  }
+  if (!calib_path.empty() && !want_imu) {
+    std::fprintf(stderr, "d455_ovss_producer: --write-calib needs the IMU (drop --no-imu)\n");
+    return 2;
   }
 
   // --- 1. Grab the device (full info populated) -------------------------
@@ -152,19 +194,27 @@ int main(int argc, char **argv) {
 
   // --- 2. Find the sensors we need -------------------------------------
   rs2::sensor video_sensor, motion_sensor;
-  rs2::stream_profile video_profile, gyro_profile, accel_profile;
+  rs2::stream_profile gyro_profile, accel_profile;
   const rs2_stream cam_stream = use_ir ? RS2_STREAM_INFRARED : RS2_STREAM_COLOR;
-  const int cam_index = use_ir ? 1 : 0;
+  // librealsense stream indices: color 0, IR-left 1, IR-right 2. Position in
+  // this list is the OVSS / OpenVINS camera id.
+  const std::vector<int> cam_indices = stereo ? std::vector<int>{1, 2} : std::vector<int>{use_ir ? 1 : 0};
+  const char *const cam_names[] = {stereo || use_ir ? "d455_ir_left" : "d455_color", "d455_ir_right"};
   const rs2_format cam_fmt = use_ir ? RS2_FORMAT_Y8 : RS2_FORMAT_BGR8;
+  const size_t n_cams = cam_indices.size();
+  std::vector<rs2::video_stream_profile> video_profiles(n_cams);
 
   for (auto s : dev.query_sensors()) {
+    // All cameras must come from one sensor (the IR pair shares the stereo
+    // module); take the first sensor that offers every requested stream.
+    std::vector<rs2::video_stream_profile> offered(n_cams);
     for (auto p : s.get_stream_profiles()) {
-      if (p.stream_type() == cam_stream && p.stream_index() == cam_index && p.format() == cam_fmt &&
-          p.fps() == video_fps) {
-        auto vsp = p.as<rs2::video_stream_profile>();
-        if (vsp && vsp.width() == video_w && vsp.height() == video_h) {
-          video_sensor = s;
-          video_profile = p;
+      for (size_t k = 0; k < n_cams; ++k) {
+        if (p.stream_type() == cam_stream && p.stream_index() == cam_indices[k] && p.format() == cam_fmt &&
+            p.fps() == video_fps) {
+          auto vsp = p.as<rs2::video_stream_profile>();
+          if (vsp && vsp.width() == video_w && vsp.height() == video_h)
+            offered[k] = vsp;
         }
       }
       if (p.stream_type() == RS2_STREAM_GYRO && p.format() == RS2_FORMAT_MOTION_XYZ32F && p.fps() == gyro_fps) {
@@ -175,6 +225,10 @@ int main(int argc, char **argv) {
         motion_sensor = s;
         accel_profile = p;
       }
+    }
+    if (!video_sensor && std::all_of(offered.begin(), offered.end(), [](const rs2::stream_profile &p) { return bool(p); })) {
+      video_sensor = s;
+      video_profiles = offered;
     }
   }
 
@@ -195,10 +249,12 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (!video_profile) {
-    std::fprintf(stderr, "d455_ovss_producer: no matching video profile (%s %dx%d@%d)\n",
-                 use_ir ? "IR-left" : "color", video_w, video_h, video_fps);
-    return 3;
+  for (size_t k = 0; k < n_cams; ++k) {
+    if (!video_profiles[k]) {
+      std::fprintf(stderr, "d455_ovss_producer: no matching video profile (%s %dx%d@%d)\n", cam_names[k], video_w,
+                   video_h, video_fps);
+      return 3;
+    }
   }
   if (want_imu && (!gyro_profile || !accel_profile)) {
     std::fprintf(stderr, "d455_ovss_producer: motion profiles missing (gyro=%d accel=%d)\n", (int)!!gyro_profile,
@@ -209,14 +265,60 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "d455_ovss_producer: --no-imu, skipping motion sensor\n");
   }
 
+  // --- 2b. Optionally write the device calibration and stop --------------
+  if (!calib_path.empty()) {
+    auto info = [&](rs2_camera_info i) {
+      try {
+        return dev.supports(i) ? std::string(dev.get_info(i)) : std::string("?");
+      } catch (const rs2::error &) {
+        return std::string("?");
+      }
+    };
+    std::string yaml;
+    try {
+      std::vector<std::string> comment = {
+          "Generated by d455_ovss_producer from the device's own calibration.",
+          info(RS2_CAMERA_INFO_NAME) + ", serial " + info(RS2_CAMERA_INFO_SERIAL_NUMBER) + ", firmware " +
+              info(RS2_CAMERA_INFO_FIRMWARE_VERSION),
+          std::string("Cameras: ") + (stereo ? "IR-left, IR-right" : cam_names[0]) + " " + std::to_string(video_w) +
+              "x" + std::to_string(video_h) + " @ " + std::to_string(video_fps) + " fps",
+          std::string("IMU axes: ") + d455::imu_frame_name(imu_frame) +
+              " -- stream with the same --imu-frame or this file is wrong.",
+          "The IMU pose is librealsense's (CAD values unless the IMU was custom-calibrated); refine with Kalibr."};
+      yaml = d455::kalibr_imucam_yaml(d455::collect_calibration(video_profiles, gyro_profile, imu_frame), comment);
+    } catch (const std::exception &e) {
+      std::fprintf(stderr, "d455_ovss_producer: cannot export calibration: %s\n", e.what());
+      return 7;
+    }
+    if (calib_path == "-") {
+      std::fputs(yaml.c_str(), stdout);
+      return std::fflush(stdout) == 0 ? 0 : 7;
+    }
+    const std::string tmp = calib_path + ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+      out << yaml;
+      if (!out.flush()) {
+        std::fprintf(stderr, "d455_ovss_producer: cannot write %s\n", tmp.c_str());
+        return 7;
+      }
+    }
+    if (std::rename(tmp.c_str(), calib_path.c_str()) != 0) {
+      std::fprintf(stderr, "d455_ovss_producer: cannot replace %s\n", calib_path.c_str());
+      return 7;
+    }
+    std::fprintf(stderr, "d455_ovss_producer: wrote %zu-camera Kalibr chain (IMU frame %s) to %s\n", n_cams,
+                 d455::imu_frame_name(imu_frame), calib_path.c_str());
+    return 0;
+  }
+
   // --- 3. Emit header + camera record BEFORE opening sensors ------------
   SensorStreamWriter writer(stdout);
   std::mutex out_mu;
-  {
-    auto vsp = video_profile.as<rs2::video_stream_profile>();
-    auto intr = vsp.get_intrinsics();
+  for (size_t k = 0; k < n_cams; ++k) {
+    auto intr = video_profiles[k].get_intrinsics();
     StreamCamera c;
-    c.cam = 0;
+    c.cam = static_cast<uint32_t>(k);
     c.width = intr.width;
     c.height = intr.height;
     c.fx = intr.fx;
@@ -232,16 +334,19 @@ int main(int argc, char **argv) {
       c.distortion.resize(4);
     c.model = (intr.model == RS2_DISTORTION_KANNALA_BRANDT4) ? StreamModel::Equidistant : StreamModel::Radtan;
     c.readout_s = 0.0;
-    c.name = use_ir ? "d455_ir_left" : "d455_color";
+    c.name = cam_names[k];
     writer.camera(c);
     std::fflush(stdout);
-    std::fprintf(stderr, "d455_ovss_producer: emitted camera (%dx%d fx=%.1f fy=%.1f model=%s)\n", c.width, c.height,
-                 c.fx, c.fy, c.model == StreamModel::Equidistant ? "equidistant" : "radtan");
+    std::fprintf(stderr, "d455_ovss_producer: emitted camera %zu %s (%dx%d fx=%.1f fy=%.1f model=%s)\n", k,
+                 cam_names[k], c.width, c.height, c.fx, c.fy,
+                 c.model == StreamModel::Equidistant ? "equidistant" : "radtan");
   }
 
   // --- 4. Open sensors with their own callbacks -------------------------
   AccelInterp accel;
   std::atomic<size_t> n_frames{0}, n_imu{0}, n_accel{0};
+  std::atomic<size_t> n_cam_frames[2]{{0}, {0}};
+  const d455::Pose imu_rot = d455::imu_out_from_device(imu_frame);
 
   auto on_motion = [&](const rs2::frame &f) {
     if (g_stop.load())
@@ -258,12 +363,9 @@ int main(int argc, char **argv) {
           return;
         StreamImu s;
         s.t = t;
-        s.w[0] = v.x;
-        s.w[1] = v.y;
-        s.w[2] = v.z;
-        s.a[0] = a[0];
-        s.a[1] = a[1];
-        s.a[2] = a[2];
+        const double w_dev[3] = {v.x, v.y, v.z};
+        d455::rotate(imu_rot, w_dev, s.w);
+        d455::rotate(imu_rot, a, s.a);
         s.temperature_c = std::numeric_limits<double>::quiet_NaN();
         std::lock_guard<std::mutex> lk(out_mu);
         try {
@@ -277,21 +379,25 @@ int main(int argc, char **argv) {
     }
   };
 
-  auto on_video = [&](const rs2::frame &f) {
-    if (g_stop.load())
-      return;
-    auto vf = f.as<rs2::video_frame>();
-    if (!vf)
+  auto on_view = [&](const rs2::video_frame &vf) {
+    const int idx = vf.get_profile().stream_index();
+    size_t cam = n_cams;
+    for (size_t k = 0; k < n_cams; ++k)
+      if (cam_indices[k] == idx && vf.get_profile().stream_type() == cam_stream)
+        cam = k;
+    if (cam == n_cams)
       return;
     const int w = vf.get_width();
     const int h = vf.get_height();
     const int stride = vf.get_stride_in_bytes();
     const double t = sec_from_hw_ms(vf.get_timestamp());
     StreamFrame frame;
-    frame.cam = 0;
+    frame.cam = static_cast<uint32_t>(cam);
     frame.t = t;
     frame.exposure_s = 0.f;
-    frame.sync_ns = -1;
+    // The IR pair shares one exposure and timestamp; an explicit key lets
+    // ov_msckf_replay bundle the views without relying on its 0.5 ms window.
+    frame.sync_ns = n_cams > 1 ? static_cast<int64_t>(std::llround(t * 1e9)) : -1;
     frame.width = w;
     frame.height = h;
     frame.pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
@@ -319,11 +425,12 @@ int main(int argc, char **argv) {
     std::lock_guard<std::mutex> lk(out_mu);
     try {
       writer.frame(frame);
+      n_frames.fetch_add(1);
       // fetch_add returns the value *before* the add, so frame 0 hits
       // frame_idx==0 → preview on the first frame, every N thereafter,
       // with no TOCTOU between the read and the increment.
-      const size_t frame_idx = n_frames.fetch_add(1);
-      if (!preview_path.empty() && (frame_idx % preview_every == 0)) {
+      const size_t frame_idx = n_cam_frames[cam].fetch_add(1);
+      if (cam == 0 && !preview_path.empty() && (frame_idx % preview_every == 0)) {
         std::string tmp = preview_path + ".tmp";
         if (FILE *fp = std::fopen(tmp.c_str(), "wb")) {
           std::fprintf(fp, "P5\n%d %d\n255\n", w, h);
@@ -335,6 +442,18 @@ int main(int argc, char **argv) {
     } catch (const std::exception &e) {
       std::fprintf(stderr, "d455_ovss_producer: writer error (frame): %s\n", e.what());
       g_stop.store(true);
+    }
+  };
+
+  auto on_video = [&](const rs2::frame &f) {
+    if (g_stop.load())
+      return;
+    if (auto fs = f.as<rs2::frameset>()) {
+      for (auto part : fs)
+        if (auto vf = part.as<rs2::video_frame>())
+          on_view(vf);
+    } else if (auto vf = f.as<rs2::video_frame>()) {
+      on_view(vf);
     }
   };
 
@@ -350,11 +469,23 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (use_ir) {
+    try {
+      if (video_sensor.supports(RS2_OPTION_EMITTER_ENABLED)) {
+        video_sensor.set_option(RS2_OPTION_EMITTER_ENABLED, keep_emitter ? 1.f : 0.f);
+        std::fprintf(stderr, "d455_ovss_producer: IR emitter %s\n", keep_emitter ? "on (--emitter)" : "off");
+      }
+    } catch (const rs2::error &e) {
+      std::fprintf(stderr, "d455_ovss_producer: warning: cannot set IR emitter: %s\n", e.what());
+    }
+  }
+
   try {
-    video_sensor.open(video_profile);
+    video_sensor.open(std::vector<rs2::stream_profile>(video_profiles.begin(), video_profiles.end()));
     video_sensor.start(on_video);
-    std::fprintf(stderr, "d455_ovss_producer: video sensor started (%s %dx%d@%d)\n",
-                 use_ir ? "IR-left" : "color", video_w, video_h, video_fps);
+    std::fprintf(stderr, "d455_ovss_producer: video sensor started (%s %dx%d@%d, IMU frame %s)\n",
+                 stereo ? "IR-left + IR-right" : cam_names[0], video_w, video_h, video_fps,
+                 d455::imu_frame_name(imu_frame));
   } catch (const rs2::error &e) {
     std::fprintf(stderr, "d455_ovss_producer: video start failed: %s\n", e.what());
     if (want_imu) {
@@ -371,8 +502,12 @@ int main(int argc, char **argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     auto now = std::chrono::steady_clock::now();
     if (std::chrono::duration_cast<std::chrono::seconds>(now - last_stat).count() >= 2) {
-      std::fprintf(stderr, "d455_ovss_producer: frames=%zu imu=%zu accel=%zu\n", n_frames.load(), n_imu.load(),
-                   n_accel.load());
+      if (n_cams > 1)
+        std::fprintf(stderr, "d455_ovss_producer: frames=%zu (left %zu, right %zu) imu=%zu accel=%zu\n",
+                     n_frames.load(), n_cam_frames[0].load(), n_cam_frames[1].load(), n_imu.load(), n_accel.load());
+      else
+        std::fprintf(stderr, "d455_ovss_producer: frames=%zu imu=%zu accel=%zu\n", n_frames.load(), n_imu.load(),
+                     n_accel.load());
       last_stat = now;
     }
   }
