@@ -15,7 +15,7 @@
 // rate.
 //
 // Build: see CMakeLists.txt (links against realsense2).
-// Usage: d455_ovss_producer [--ir] [--width W] [--height H] [--fps F]
+// Usage: d455_ovss_producer [--ir] [--emitter] [--width W] [--height H] [--fps F]
 
 #include <librealsense2/rs.hpp>
 
@@ -103,12 +103,15 @@ int main(int argc, char **argv) {
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
   size_t preview_every = 10;
   bool want_imu = true;
+  bool keep_emitter = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--ir")
       use_ir = true;
     else if (a == "--no-imu")
       want_imu = false;
+    else if (a == "--emitter")
+      keep_emitter = true;
     else if (a == "--width" && i + 1 < argc)
       video_w = std::atoi(argv[++i]);
     else if (a == "--height" && i + 1 < argc)
@@ -122,7 +125,9 @@ int main(int argc, char **argv) {
     else if (a == "--help" || a == "-h") {
       std::fprintf(stderr,
                    "d455_ovss_producer [--ir] [--no-imu] [--width W] [--height H] [--fps F]\n"
-                   "                   [--preview PATH.pgm] [--preview-every N]\n");
+                   "                   [--preview PATH.pgm] [--preview-every N] [--emitter]\n"
+                   "  --ir       stream IR-left (Y8) instead of colour; turns the IR projector off\n"
+                   "  --emitter  with --ir, keep the IR projector on (its dots move with the camera)\n");
       return 0;
     }
   }
@@ -207,6 +212,20 @@ int main(int argc, char **argv) {
   }
   if (!want_imu) {
     std::fprintf(stderr, "d455_ovss_producer: --no-imu, skipping motion sensor\n");
+  }
+
+  // The IR projector paints a dot pattern that moves with the camera. In the
+  // IR image the dots stay nearly still while the scene moves, so KLT tracks
+  // them and VIO reads them as a static world. Turn it off for IR streaming.
+  if (use_ir && !keep_emitter) {
+    try {
+      if (video_sensor.supports(RS2_OPTION_EMITTER_ENABLED)) {
+        video_sensor.set_option(RS2_OPTION_EMITTER_ENABLED, 0.f);
+        std::fprintf(stderr, "d455_ovss_producer: IR projector off (--emitter keeps it on)\n");
+      }
+    } catch (const rs2::error &e) {
+      std::fprintf(stderr, "d455_ovss_producer: could not turn the IR projector off: %s\n", e.what());
+    }
   }
 
   // --- 3. Emit header + camera record BEFORE opening sensors ------------

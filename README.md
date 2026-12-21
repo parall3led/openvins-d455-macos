@@ -20,7 +20,7 @@ which adds the OVSS sensor-stream protocol and a replay binary.
 | `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Trimmed deps (no `libboost-all-dev`), non-root runtime user, `set -eux` on every `RUN` for honest failure modes |
 | `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied |
 | `patches/0001-ov_init-relax-min-valid-features-8-to-4.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes |
-| `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerance, GPU flag) |
+| `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerances including the static-init gate an upright D455 needs, GPU flag) |
 | `NEXT_STEPS.md` | Status notes — what works today, what's still drifting, and the Kalibr-calibration path forward |
 
 ## Why this exists
@@ -93,6 +93,29 @@ d455_ovss_producer | ov_msckf_replay \
 ```
 
 The resulting TUM trajectory can be plotted with `evo_traj` or `ov_eval`.
+
+**Starting a run.** Hold the camera still for about 3 s, give it a firm
+one-to-two-second shake, set it back, wait a second, then move. The static
+initializer waits for an accelerometer jolt (spread above `init_imu_thresh`,
+1.5 m/s²) after a still window; a smooth start never initializes. With
+`--ir`, the producer turns the IR projector off so its dots are not tracked
+as scene features (`--emitter` keeps it on).
+
+**Scoring bench runs.** Record to a file and keep the replay's stdout, the
+binary result stream with standard deviations, resets and zero-velocity
+updates:
+
+```bash
+d455_ovss_producer > loop20_a.ovss
+ov_msckf_replay /opt/openvins/config/rs_d455/estimator_config.yaml \
+    --tum loop20_a.tum < loop20_a.ovss > loop20_a.ovvr
+```
+
+[Trajectory Lab](https://parall3led.github.io/mavlink-wasm-demo/trajectory-lab/)
+imports the `.ovvr` directly, and its
+[no-mocap protocol](https://github.com/parall3led/mavlink-wasm-demo/blob/main/docs/no-mocap-protocol.md)
+scores a whole session of loops, lines and stationary runs with
+`tools/bench.mjs`.
 
 ## Current status
 
