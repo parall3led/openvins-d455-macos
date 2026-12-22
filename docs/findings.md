@@ -1,7 +1,22 @@
 # Findings
 
-What the live trial and the synthetic runs showed. OpenVINS is the pinned
-revision (zauberflote1/open_vins 420c565) with this repo's patches.
+What the live trial and the synthetic runs showed. Unless noted, OpenVINS is
+zauberflote1/open_vins 420c565, the revision pinned until 21 December 2026,
+with the patches of that time.
+
+## Moving to Tupi VINS
+
+The same six synthetic recordings (`synth_d455`, seeds 1-3, the `rs_d455`
+configuration) through the old pin and VultureAI-LA/tupi_vins 0c7f1e0, 54
+commits later. Medians of three, range in brackets:
+
+| | 420c565 | 0c7f1e0 |
+| --- | ---: | ---: |
+| 20 m loop, RMSE | 0.027 m (0.026 to 0.031) | 0.028 m (0.025 to 0.034) |
+| 20 m loop, gap | 0.33% (0.28 to 0.35) | 0.26% (0.24 to 0.36) |
+| 10 m line, scale error | +1.2% (-1.5 to +1.6) | +1.2% (+0.9 to +1.3) |
+
+No regression, and too few runs to claim an improvement.
 
 ## How the synthetic numbers were made
 
@@ -45,7 +60,7 @@ smooth starts never initialize. Shake.
 
 **Dynamic initialization** (`init_dyn_use: true`) gave the same start
 time and error on those six loops, because the static initializer still fired first. With the
-shipped `init_dyn_use: false`, `patches/0001` has no effect at all.
+shipped `init_dyn_use: false`, the old `patches/0001` had no effect at all, so it is gone.
 
 ## Timing
 

@@ -41,6 +41,7 @@ mkdir -p "$native/bin"
 
 cmake -S "$src" -B "$native/build/openvins" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" \
   -DBUILD_OV_EVAL=OFF -DOV_BUILD_ZSTUDIO=OFF -DOV_BUILD_CALIB=OFF -DENABLE_ROS=OFF \
+  -DCMAKE_DISABLE_FIND_PACKAGE_Boost=ON \
   -DOV_CORE_BUILD_TESTS=OFF -DOV_INIT_BUILD_TESTS=OFF -DOV_MSCKF_BUILD_TESTS=OFF
 cmake --build "$native/build/openvins" --parallel "$jobs" --target ov_msckf_replay
 

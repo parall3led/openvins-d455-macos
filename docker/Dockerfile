@@ -47,7 +47,8 @@ RUN set -eux; \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_OV_EVAL=OFF -DOV_BUILD_ZSTUDIO=OFF -DOV_BUILD_CALIB=OFF \
       -DOV_CORE_BUILD_TESTS=OFF -DOV_INIT_BUILD_TESTS=OFF \
-      -DOV_MSCKF_BUILD_TESTS=OFF -DENABLE_ROS=OFF; \
+      -DOV_MSCKF_BUILD_TESTS=OFF -DENABLE_ROS=OFF \
+      -DCMAKE_DISABLE_FIND_PACKAGE_Boost=ON; \
     cmake --build /opt/openvins/build -j"$(nproc)" --target ov_msckf_replay; \
     cmake -S /opt/openvins/tools/d455_ovss_producer \
           -B /opt/openvins/tools/d455_ovss_producer/build \
