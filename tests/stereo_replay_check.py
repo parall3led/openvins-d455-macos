@@ -3,17 +3,18 @@
   python tests/stereo_replay_check.py make STREAM.ovss
       Write a synthetic D455-like stereo stream: two 848x480 IR views of a
       textured scene (right view shifted by the stereo disparity), one shared
-      hardware key per pair, and an upright camera in FRD IMU axes that rests
-      for 3 s and is then bumped while the view pans.
+      hardware key per pair, and a camera in FRD IMU axes, pitched 10 degrees
+      as a hand or a cradle would hold it, that rests for 3 s and is then
+      bumped while the view pans.
 
   python tests/stereo_replay_check.py check RESULTS.ovvr CHAIN.yaml
       Verify what ov_msckf_replay made of it (via d455_vio --replay, with or
       without --stereo): every frame and IMU sample consumed, a clean end,
       camera-from-IMU extrinsics in the estimator state equal to the Kalibr
       chain the run was given, and every used camera tracked.
-      Mono (IR-left, the default): a static initialization, which the fork
-      only grants when the resting accelerometer reads along -z -- FRD axes
-      for an upright D455. Two cameras: grouped by forced sync, one update
+      Mono (IR-left, the default): a static initialization. The fork's stock
+      5 degree tilt gate would refuse this camera; patches/0002 opens it.
+      Two cameras: grouped by forced sync, one update
       per pair. (Two-camera runs of this synthetic scene do not initialize
       in the pinned fork; that is reported, not asserted.)
 
@@ -42,6 +43,7 @@ N_FRAMES = int(SECONDS * FPS)
 N_IMU = int(SECONDS * IMU_HZ)
 DISPARITY_PX = 12
 T0 = 10.0
+PITCH = np.deg2rad(10.0)
 
 
 def scene():
@@ -67,7 +69,7 @@ def make(path):
         for t, kind, _ in events:
             moving = t > T0 + REST
             if kind == 0:
-                accel = np.array([0.0, 0.0, -9.81])  # FRD, upright: specific force along -z
+                accel = -9.81 * np.array([-np.sin(PITCH), 0.0, np.cos(PITCH)])  # FRD, at rest
                 if moving:
                     accel += rng.normal(0.0, 3.0, 3)
                 w.imu(t, rng.normal(0.0, 0.01, 3), accel)
@@ -135,7 +137,7 @@ def check(results_path, chain_path):
     assert not states[0].initialized
     n_init = sum(s.initialized for s in states)
     if ncam == 1:
-        assert n_init > 0, "static initialization never accepted the resting FRD accelerometer"
+        assert n_init > 0, "static initialization never accepted the resting, tilted camera"
     tracked = {r.cam for r in records if isinstance(r, VioTracks) and len(r.ids) > 0}
     assert tracked == set(range(ncam)), f"tracks only for cameras {sorted(tracked)}"
 

@@ -65,14 +65,14 @@ jobs:
           cmake --build build --parallel 2
           file build/d455_ovss_producer
           build/d455_ovss_producer --help 2>&1 | tee producer-help.txt
-          for opt in --no-imu --stereo --imu-frame --write-calib; do
+          for opt in --no-imu --stereo --imu-frame --write-calib --raw-timestamps; do
             grep -q -- "$opt" producer-help.txt
           done
           status=0
           build/d455_ovss_producer --bogus || status=$?
           test "$status" -eq 2
         shell: bash
-      - name: Calibration export against a software device
+      - name: Calibration export against a software device, and sample timing
         run: ctest --test-dir build --output-on-failure
       - uses: actions/upload-artifact@v4
         if: always()
@@ -129,7 +129,11 @@ jobs:
             flag=(); if [ "$mode" = stereo ]; then flag=(--stereo); fi
             docker run --rm -v "$work:/work" -v "$PWD/tests/data:/data:ro" openvins-ci:local \
               d455_vio "${flag[@]}" --replay /work/stereo.ovss --calib "/data/$chain" \
-                       --tum "/work/$mode.tum" --results "/work/$mode.ovvr"
+                       --tum "/work/$mode.tum" --results "/work/$mode.ovvr" || {
+                status=$?
+                # 3 = never initialized, expected of the two-camera run (see the check's docstring)
+                [ "$mode" = stereo ] && [ "$status" -eq 3 ] || exit "$status"
+              }
             python tests/stereo_replay_check.py check "$work/$mode.ovvr" "tests/data/$chain"
           done
   upstream-drift:
