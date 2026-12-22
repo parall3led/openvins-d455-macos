@@ -17,6 +17,8 @@ which adds the OVSS sensor-stream protocol and a replay binary.
 | Path | What |
 | --- | --- |
 | `d455_ovss_producer/` | **Custom C++ producer** that opens the D455 at the *per-sensor* API (not the pipeline) so IMU stays at its native 200 Hz while video streams independently, then writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Thread-safe accel interpolator guards against first-sample extrapolation and hw-clock wraps; frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
+| `d455_ovss_producer/d455_vio` | **Launcher.** Streams IR-left (or `--stereo` for both IR cameras), writes this device's own camera/IMU calibration into a per-run copy of the OpenVINS config, and keeps both the TUM trajectory and the estimator's result stream. `--record` / `--replay` re-run the same capture with different settings; `--calib` swaps in a Kalibr result. |
+| `d455_ovss_producer/kalibr_chain.h`, `device_calib.h` | Kalibr `camchain-imucam` export from librealsense's intrinsics and extrinsics graph (`d455_ovss_producer --write-calib`), plus the IMU-axis relabeling (`--imu-frame frd`) |
 | `docker/Dockerfile` | Ubuntu 22.04 image that builds `librealsense` + OpenVINS (`ov_msckf_replay`) + the producer, no ROS. Trimmed deps (no `libboost-all-dev`), non-root runtime user, `set -eux` on every `RUN` for honest failure modes |
 | `scripts/apply.sh` | Idempotent one-shot to stage an upstream checkout with patches + producer + Dockerfile applied |
 | `patches/0001-ov_init-relax-min-valid-features-8-to-4.patch` | Relaxes the dynamic-initializer's minimum valid-feature count for low-texture indoor scenes |
@@ -80,26 +82,57 @@ cd d455_ovss_producer
 cmake -S . -B build -DREALSENSE_DIR=$HOME/realsense_build/librealsense
 cmake --build build
 ./build/d455_ovss_producer --ir --width 640 --height 480 --fps 30 > stream.ovss
+./build/d455_ovss_producer --stereo --imu-frame frd --write-calib d455-chain.yaml
 ```
+
+Add `-DD455_BUILD_TESTS=ON` and run `ctest --test-dir build` to check the
+calibration export against a librealsense software device (no camera needed).
 
 ## Run
 
 Inside the container (or on a native Linux host with the D455 attached):
 
 ```bash
-d455_ovss_producer | ov_msckf_replay \
-    /opt/openvins/config/rs_d455/estimator_config.yaml \
-    --tum /tmp/d455_traj.tum
+d455_vio                                   # IR-left, Ctrl-C to stop
+d455_vio --stereo --record /tmp/walk.ovss  # both IR cameras, keep the capture
+d455_vio --replay /tmp/walk.ovss --set try_zupt=true    # re-run it with one change
 ```
 
-The resulting TUM trajectory can be plotted with `evo_traj` or `ov_eval`.
+Each run:
+
+- streams **IR-left** (or, with `--stereo`, IR-left + IR-right as two
+  hardware-synchronized cameras) with the **IR dot projector off** — its
+  pattern moves with the camera and would be tracked as scene texture. The
+  pinned OpenVINS fork has stereo matching disabled (`enforce_stereo_guard`),
+  so `--stereo` means two cameras tracked separately, not stereo depth;
+- writes a Kalibr chain for exactly those cameras from **this device's**
+  calibration (`d455_ovss_producer --write-calib`) into a temporary copy of
+  `config/rs_d455`, sets `max_cameras` (and `force_camera_sync` for two
+  cameras), and declares the global shutters.
+  The shipped `kalibr_imucam_chain.yaml` describes another unit's *color*
+  camera and is not used;
+- streams the IMU in **x-forward, y-right, z-down** axes (`--imu-frame frd`).
+  The fork's static initializer only accepts a resting accelerometer along
+  -z (within 5°), which librealsense's camera axes never give an upright
+  camera; in FRD an upright, level D455 passes without widening the gate;
+- writes the trajectory to `/tmp/d455_traj.tum` and the estimator's result
+  stream (states, feature tracks, warnings, the end-of-run summary) to
+  `/tmp/d455_results.ovvr`, readable with `zstudio.stream.read_results`.
+
+The TUM trajectory can be plotted with `evo_traj` or `ov_eval`. The producer
+and replay binary still compose by hand (`d455_ovss_producer --ir
+--imu-frame frd | ov_msckf_replay …`) as long as the config's chain was
+written with the same options.
 
 ## Current status
 
 The pipeline initializes, tracks features at ~30 fps, and ingests IMU at
-native rate. Trajectory still drifts — the shipped `kalibr_imucam_chain.yaml`
-is for zauberflote1's unit, not this one. See [`NEXT_STEPS.md`](NEXT_STEPS.md)
-for the Kalibr calibration recipe and the stereo / `libmodal-flow` paths.
+native rate. Earlier live runs drifted badly; they streamed IR-left, with the
+projector left at its default (on), against the color camera's calibration
+from another unit.
+`d455_vio` fixes both. The IMU pose in the device calibration is librealsense's
+CAD value, so a Kalibr run on this unit is still the step that pins it down —
+see [`NEXT_STEPS.md`](NEXT_STEPS.md).
 
 ## License
 

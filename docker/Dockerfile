@@ -5,9 +5,9 @@
 #   docker build -f docker/Dockerfile -t openvins-d455 .
 # Run:
 #   docker run --rm -it openvins-d455
-# Live (Linux host only — macOS Docker can't pass USB):
-#   docker run --rm -it --privileged -v /dev:/dev -v /tmp:/tmp openvins-d455 \
-#     bash -c 'd455_ovss_producer | ov_msckf_replay /opt/openvins/config/rs_d455/estimator_config.yaml --tum /tmp/d455_traj.tum'
+# Live (Linux host only — macOS Docker can't pass USB): stereo IR with this
+# device's own calibration, trajectory and estimator results under /tmp.
+#   docker run --rm -it --privileged -v /dev:/dev -v /tmp:/tmp openvins-d455 d455_vio
 
 FROM ubuntu:22.04
 
@@ -56,7 +56,8 @@ RUN set -eux; \
     cmake --build /opt/openvins/tools/d455_ovss_producer/build -j"$(nproc)"; \
     ln -sf /opt/openvins/build/ov_msckf/ov_msckf_replay /usr/local/bin/ov_msckf_replay; \
     ln -sf /opt/openvins/tools/d455_ovss_producer/build/d455_ovss_producer \
-           /usr/local/bin/d455_ovss_producer
+           /usr/local/bin/d455_ovss_producer; \
+    ln -sf /opt/openvins/tools/d455_ovss_producer/d455_vio /usr/local/bin/d455_vio
 
 # Non-root user for runtime; `video` group lets udev-mapped USB devices work
 # when the container is launched with --device=/dev/bus/usb (Linux host).
