@@ -2,7 +2,7 @@ name: VIO integration
 on:
   pull_request:
   push:
-    branches: [main, macos-native-ovss-ci]
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: '23 5 * * 1'
@@ -11,8 +11,6 @@ permissions:
 concurrency:
   group: vio-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-env:
-  UPSTREAM_SHA: 420c5657bc104211beaa9c01a94e0fbffd14e0cb
 jobs:
   protocol:
     runs-on: ubuntu-24.04
@@ -29,7 +27,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Stage pinned upstream and verify overlay
-        run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" "$UPSTREAM_SHA"
+        run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins"
       - name: Install headless test dependencies
         run: python -m pip install numpy pytest rosbags opencv-python-headless matplotlib
       - name: OVSS wire contract
@@ -41,46 +39,52 @@ jobs:
         with:
           name: ovss-python-${{ matrix.python }}
           path: ovss.xml
-  macos-producer:
+  macos-native:
     strategy:
       fail-fast: false
       matrix:
         # macos-14 images are retired; macos-latest is currently macOS 26 (arm64).
         os: [macos-15, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" "$UPSTREAM_SHA"
-      - run: brew install librealsense
-      - name: Native ARM64 producer
+      - name: The build a user runs
         run: |
           test "$(uname -m)" = arm64
-          cmake -S d455_ovss_producer -B build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix librealsense)" \
-            -DOV_CORE_INCLUDE="$RUNNER_TEMP/open_vins/ov_core/src" \
-            -DD455_BUILD_TESTS=ON
-          cmake --build build --parallel 2
-          file build/d455_ovss_producer
-          build/d455_ovss_producer --help 2>&1 | tee producer-help.txt
-          for opt in --no-imu --stereo --imu-frame --write-calib --raw-timestamps; do
+          ./scripts/build-macos.sh
+          file -L native/bin/ov_msckf_replay native/bin/d455_ovss_producer | tee /dev/stderr | grep -c arm64
+      - name: Camera program options
+        run: |
+          native/bin/d455_ovss_producer --help 2>&1 | tee producer-help.txt
+          for opt in --no-imu --imu-only --stereo --imu-frame --write-calib --raw-timestamps; do
             grep -q -- "$opt" producer-help.txt
           done
-          status=0
-          build/d455_ovss_producer --bogus || status=$?
-          test "$status" -eq 2
-        shell: bash
+          for bad in "--bogus" "--no-imu --imu-only"; do
+            status=0
+            native/bin/d455_ovss_producer $bad || status=$?
+            test "$status" -eq 2
+          done
       - name: Calibration export against a software device, and sample timing
-        run: ctest --test-dir build --output-on-failure
-      - uses: actions/upload-artifact@v4
-        if: always()
+        run: |
+          cmake -S d455_ovss_producer -B build-tests -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
+            -DOV_CORE_INCLUDE="$PWD/native/open_vins/ov_core/src" -DD455_BUILD_TESTS=ON
+          cmake --build build-tests --parallel 3
+          ctest --test-dir build-tests --output-on-failure
+      - uses: actions/setup-python@v5
         with:
-          name: producer-${{ matrix.os }}
-          path: |
-            producer-help.txt
-            build/CMakeCache.txt
+          python-version: '3.12'
+      - name: Live runs with sudo, a recorded stream standing in for the camera
+        env:
+          UPSTREAM_DIR: ${{ github.workspace }}/native/open_vins
+        run: |
+          python -m pip install numpy opencv-python-headless
+          bash tests/test_native_live.sh native/bin/d455_vio
+      - name: Rebuild after a change is incremental and clean
+        run: ./scripts/build-macos.sh
   linux-container:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -88,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins" "$UPSTREAM_SHA"
+      - run: bash scripts/ci-stage.sh "$RUNNER_TEMP/open_vins"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:

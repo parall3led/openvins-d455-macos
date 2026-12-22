@@ -3,6 +3,11 @@
 # cameras actually streamed.
 #
 #   d455_vio [options] [-- producer options]
+#   sudo d455_vio [options] ...        on macOS
+#
+# macOS gives the camera to root only. With sudo, only the camera program runs
+# as root: OpenVINS and every file written stay yours. Without sudo, this script
+# asks for your password itself. --replay never needs it.
 #
 #   --stereo        IR-left + IR-right as two time-synchronized cameras
 #                   (default: IR-left only). The pinned OpenVINS fork has
@@ -22,7 +27,8 @@
 #   --set KEY=VAL   override one estimator_config.yaml key (repeatable)
 #   --keep-config   keep the generated config directory and print its path
 #
-# The base config is $OPENVINS_CONFIG (default /opt/openvins/config/rs_d455).
+# The base config is $OPENVINS_CONFIG (default: config/rs_d455 of this build, or
+# /opt/openvins/config/rs_d455 in the container).
 # Each run copies it, writes the camera chain for this device, sets the camera
 # count and camera sync, and declares the D455's global shutters. Ctrl-C stops the
 # camera; the estimator then finishes the frames it has and exits cleanly.
@@ -33,9 +39,20 @@
 # never started.
 set -euo pipefail
 
-producer=${D455_PRODUCER:-d455_ovss_producer}
-replay_bin=${OV_REPLAY:-ov_msckf_replay}
-base=${OPENVINS_CONFIG:-/opt/openvins/config/rs_d455}
+here=$(cd "$(dirname "$0")" && pwd)
+self="$here/$(basename "$0")"
+args=("$@")
+tool() { if [[ -x $here/$1 ]]; then echo "$here/$1"; else echo "$1"; fi; }  # prefer this build's
+producer=${D455_PRODUCER:-$(tool d455_ovss_producer)}
+replay_bin=${OV_REPLAY:-$(tool ov_msckf_replay)}
+base=${OPENVINS_CONFIG:-}
+if [[ -z $base ]]; then
+  base=/opt/openvins/config/rs_d455
+  if [[ -d $here/../config/rs_d455 ]]; then base="$here/../config/rs_d455"; fi
+fi
+# Set only by the root half of this script (see "sudo" below): the calibration
+# it read from the camera. The sensor stream is then on stdin.
+piped_chain=${D455_VIO_PIPED_CHAIN:-}
 tmp=${TMPDIR:-/tmp}
 stereo=0 still=0 calib= record= replay= keep=0
 tum="$tmp/d455_traj.tum" results="$tmp/d455_results.ovvr"
@@ -73,6 +90,30 @@ fi
 ncam=$((stereo ? 2 : 1))
 cams=(--imu-frame frd)
 if ((stereo)); then cams+=(--stereo); else cams+=(--ir); fi
+camera=("$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"})
+
+if [[ -z $replay && -z $piped_chain ]]; then
+  if ((EUID == 0)) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+    # Started with sudo: run the camera here, as root, and pipe it into this
+    # same script running as the user.
+    chain=$(mktemp "/tmp/d455_chain.XXXXXX")
+    trap 'rm -f "$chain"' EXIT
+    "${camera[@]}" --write-calib - >"$chain"
+    chmod 644 "$chain"
+    trap ':' INT  # Ctrl-C stops the camera; the user half then finishes by itself
+    status=0
+    "${camera[@]}" |
+      (trap '' INT; exec sudo -u "$SUDO_USER" -H env D455_VIO_PIPED_CHAIN="$chain" \
+        ${OPENVINS_CONFIG:+OPENVINS_CONFIG="$OPENVINS_CONFIG"} ${OV_REPLAY:+OV_REPLAY="$OV_REPLAY"} \
+        "$self" ${args[@]+"${args[@]}"}) || status=${PIPESTATUS[1]}
+    exit "$status"
+  fi
+  if [[ $(uname -s) == Darwin ]] && ((EUID != 0)); then
+    echo "d455_vio: macOS needs root for the camera (only for the camera)" >&2
+    sudo -v
+    camera=(sudo "${camera[@]}")
+  fi
+fi
 
 cfg=$(mktemp -d "$tmp/d455_cfg.XXXXXX")
 if ((!keep)); then trap 'rm -rf "$cfg"' EXIT; fi
@@ -82,7 +123,7 @@ if [[ -n $calib ]]; then
   [[ -f $calib ]] || die "no such calibration: $calib"
   cp "$calib" "$chain"
 else
-  "$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"} --write-calib "$chain"
+  if [[ -n $piped_chain ]]; then cat "$piped_chain" >"$chain"; else "${camera[@]}" --write-calib - >"$chain"; fi
 fi
 found=$(grep -cE '^cam[0-9]+:' "$chain" || true)
 ((found >= ncam)) || die "calibration has $found camera(s); this run streams $ncam"
@@ -114,19 +155,22 @@ if [[ -n $replay ]]; then
   echo "d455_vio: replaying $replay with $ncam camera(s)" >&2
   estimate <"$replay"
 else
+  echo "d455_vio: streaming $ncam camera(s); Ctrl-C to stop" >&2
+  echo "d455_vio: hold still 3 s, shake firmly 1-2 s, set it back, wait 1 s, then move" >&2
   if [[ -n $record ]]; then
     cp "$chain" "$record.kalibr.yaml"
     sink=(tee -i "$record")
   else
     sink=(cat)
   fi
-  echo "d455_vio: streaming $ncam camera(s); Ctrl-C to stop" >&2
-  echo "d455_vio: hold still 3 s, shake firmly 1-2 s, set it back, wait 1 s, then move" >&2
   # Only the producer reacts to Ctrl-C; it ends the stream so the estimator
   # drains its queue and writes a complete trajectory and result stream.
   trap ':' INT
-  "$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"} | "${sink[@]}" |
-    (trap '' INT; estimate)
+  if [[ -n $piped_chain ]]; then
+    (trap '' INT; "${sink[@]}" | estimate)
+  else
+    "${camera[@]}" | (trap '' INT; "${sink[@]}" | estimate)
+  fi
 fi
 
 poses=$(grep -vc '^#' "$tum" 2>/dev/null || true)

@@ -1,50 +1,48 @@
 #!/usr/bin/env bash
-# apply.sh — stage the upstream OpenVINS tree with this repo's additions.
+# apply.sh -- stage the pinned OpenVINS tree with this repo's additions.
 #
-# Clones zauberflote1/open_vins beside this repo (or reuses an existing
-# checkout passed in $1), applies both patches, and drops the D455 OVSS
-# producer in under tools/. After running, the upstream tree is ready to
-# `docker build -f <this-repo>/docker/Dockerfile .`.
-
+#   ./scripts/apply.sh [DIR]     (default: ../open_vins)
+#
+# Checks out the revision in scripts/upstream.sh, applies the patches, and
+# drops the D455 producer in under tools/. Safe to run again: the tree is
+# reset to that state unless it holds changes of your own, which it leaves
+# alone and reports.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-UPSTREAM_URL="https://github.com/zauberflote1/open_vins.git"
-UPSTREAM_DIR="${1:-${HERE}/../open_vins}"
+source "$HERE/scripts/upstream.sh"
+dir="${1:-$HERE/../open_vins}"
+ref="${UPSTREAM_REF:-$UPSTREAM_SHA}"
 
-if [[ ! -d "${UPSTREAM_DIR}/.git" ]]; then
-  echo "==> Cloning ${UPSTREAM_URL} → ${UPSTREAM_DIR}"
-  git clone "${UPSTREAM_URL}" "${UPSTREAM_DIR}"
-else
-  echo "==> Reusing existing checkout at ${UPSTREAM_DIR}"
+[[ -d $dir/.git ]] || git init -q "$dir"
+cd "$dir"
+
+# Undo what an earlier run applied, so that a new pin or patch can go on.
+stamp=.git/d455-overlay.patch
+if [[ -s $stamp ]]; then
+  git apply -R --check "$stamp" 2>/dev/null || { echo "!! $dir: patched files were edited; commit or move your changes first" >&2; exit 1; }
+  git apply -R "$stamp"
+  rm "$stamp"
+fi
+if git rev-parse -q --verify HEAD >/dev/null && ! git diff --quiet HEAD --; then
+  echo "!! $dir has local changes; commit or move them first" >&2
+  exit 1
+fi
+if [[ $(git rev-parse -q --verify HEAD || true) != "$ref" ]]; then
+  echo "==> Fetching $ref"
+  git fetch -q --depth=1 "$UPSTREAM_URL" "$ref"
+  git checkout -q --detach FETCH_HEAD
 fi
 
-cd "${UPSTREAM_DIR}"
-
-for patch in "${HERE}"/patches/*.patch; do
-  base="$(basename "${patch}")"
-  if git apply --check "${patch}" 2>/dev/null; then
-    echo "==> Applying ${base}"
-    git apply "${patch}"
-  elif git apply --check -R "${patch}" 2>/dev/null; then
-    echo "==> ${base} already applied — skipping"
-  else
-    echo "!! ${base} does not apply cleanly against this upstream — aborting."
-    echo "   (upstream may have drifted; regenerate the patch with"
-    echo "   'git format-patch -1' from your working copy.)"
-    exit 1
-  fi
+for patch in "$HERE"/patches/*.patch; do
+  echo "==> Applying $(basename "$patch")"
+  git apply "$patch" || { echo "!! it does not apply to $ref" >&2; git checkout -q -- .; exit 1; }
 done
+git diff --binary > "$stamp"
 
-echo "==> Copying d455_ovss_producer → tools/"
-rm -rf "${UPSTREAM_DIR}/tools/d455_ovss_producer"
-mkdir -p "${UPSTREAM_DIR}/tools"   # pinned upstream has no tools/ dir
-cp -R "${HERE}/d455_ovss_producer" "${UPSTREAM_DIR}/tools/d455_ovss_producer"
-
-echo "==> Staging Dockerfile + .dockerignore at upstream root"
-cp "${HERE}/docker/Dockerfile"    "${UPSTREAM_DIR}/Dockerfile"
-cp "${HERE}/docker/.dockerignore" "${UPSTREAM_DIR}/.dockerignore"
-
-echo
-echo "Done. Upstream tree at: ${UPSTREAM_DIR}"
-echo "Next: cd \"${UPSTREAM_DIR}\" && docker build -t openvins-d455 ."
+rm -rf tools/d455_ovss_producer
+mkdir -p tools
+cp -R "$HERE/d455_ovss_producer" tools/d455_ovss_producer
+cp "$HERE/docker/Dockerfile" Dockerfile
+cp "$HERE/docker/.dockerignore" .dockerignore
+echo "Staged OpenVINS $(git rev-parse --short HEAD) in $dir"

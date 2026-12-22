@@ -5,14 +5,12 @@
 // instead of being throttled to the video sync rate. Converts the selected
 // video frame to mono8 and emits an OVSS v1 binary stream on stdout.
 //
-// Why the per-sensor API: under QEMU USB passthrough on Apple Silicon, the
-// pipeline's async callback (pipe.start(cfg, cb)) never fires for video
-// frames -- only motion. The sync API (pipe.wait_for_frames / poll_for_frames)
-// does deliver video but synchronises IMU to video rate, which is too slow for
-// OpenVINS's static initializer to detect motion. Opening each sensor
-// independently sidesteps both: video via the video sensor's start-with-callback
-// path, motion via the motion sensor's start-with-callback path, each at native
-// rate.
+// Why the per-sensor API: librealsense's synchronizing calls hand out the IMU
+// at the video rate, too slow for OpenVINS's static initializer to see motion.
+// Here each sensor has its own callback and runs at its own rate.
+//
+// macOS: the system's UVC driver owns the camera, so this program has to run as
+// root. d455_vio runs it, and nothing else, with sudo.
 //
 // Infrared (--ir, --stereo) turns the D455's dot projector off unless --emitter
 // is given: the projected pattern moves with the camera, so features tracked on
@@ -82,7 +80,7 @@ int main(int argc, char **argv) {
   std::string calib_path;   // --write-calib: write Kalibr chain and exit
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
   size_t preview_every = 10;
-  bool want_imu = true, raw_stamps = false;
+  bool want_imu = true, want_video = true, raw_stamps = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--ir")
@@ -100,6 +98,8 @@ int main(int argc, char **argv) {
       calib_path = argv[++i];
     else if (a == "--no-imu")
       want_imu = false;
+    else if (a == "--imu-only")
+      want_video = false;
     else if (a == "--raw-timestamps")
       raw_stamps = true;
     else if (a == "--width" && i + 1 < argc)
@@ -117,7 +117,7 @@ int main(int argc, char **argv) {
                    "d455_ovss_producer [--ir | --stereo] [--emitter] [--no-imu] [--imu-frame optical|frd]\n"
                    "                   [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
-                   "                   [--raw-timestamps]\n"
+                   "                   [--raw-timestamps] [--imu-only]\n"
                    "\n"
                    "  --ir             IR-left (cam0) instead of color\n"
                    "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
@@ -127,6 +127,7 @@ int main(int argc, char **argv) {
                    "                   the level reference of the OpenVINS fork's static init)\n"
                    "  --write-calib F  write a Kalibr camchain-imucam for the selected cameras and\n"
                    "                   IMU frame from the device's calibration, then exit\n"
+                   "  --imu-only       no camera: a long still capture for ovss-imu-cal\n"
                    "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
                    "                   moving them to mid-exposure (for comparison)\n");
       return 0;
@@ -134,6 +135,10 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "d455_ovss_producer: unknown option or missing value: %s (see --help)\n", a.c_str());
       return 2;
     }
+  }
+  if (!want_imu && !want_video) {
+    std::fprintf(stderr, "d455_ovss_producer: --no-imu and --imu-only leave nothing to stream\n");
+    return 2;
   }
   if (!calib_path.empty() && !want_imu) {
     std::fprintf(stderr, "d455_ovss_producer: --write-calib needs the IMU (drop --no-imu)\n");
@@ -203,33 +208,41 @@ int main(int argc, char **argv) {
     }
   }
 
-  // Fallback: let any accel/gyro rate match if the exact rate isn't offered.
+  // The exact rate depends on the IMU in this unit (accelerometer 250 Hz on a
+  // BMI055, 200 Hz on a BMI085): otherwise take the nearest one offered.
   if (want_imu && (!gyro_profile || !accel_profile)) {
-    std::fprintf(stderr, "d455_ovss_producer: preferred IMU rates not offered, picking any\n");
-    for (auto s : dev.query_sensors()) {
-      for (auto p : s.get_stream_profiles()) {
-        if (p.stream_type() == RS2_STREAM_GYRO && p.format() == RS2_FORMAT_MOTION_XYZ32F && !gyro_profile) {
-          motion_sensor = s;
-          gyro_profile = p;
-        }
-        if (p.stream_type() == RS2_STREAM_ACCEL && p.format() == RS2_FORMAT_MOTION_XYZ32F && !accel_profile) {
-          motion_sensor = s;
-          accel_profile = p;
-        }
-      }
-    }
+    auto nearest = [&](rs2_stream type, int fps, rs2::stream_profile &best) {
+      if (best)
+        return;
+      for (auto s : dev.query_sensors())
+        for (auto p : s.get_stream_profiles())
+          if (p.stream_type() == type && p.format() == RS2_FORMAT_MOTION_XYZ32F &&
+              (!best || std::abs(p.fps() - fps) < std::abs(best.fps() - fps))) {
+            best = p;
+            motion_sensor = s;
+          }
+    };
+    nearest(RS2_STREAM_GYRO, gyro_fps, gyro_profile);
+    nearest(RS2_STREAM_ACCEL, accel_fps, accel_profile);
   }
 
-  for (size_t k = 0; k < n_cams; ++k) {
+  for (size_t k = 0; want_video && k < n_cams; ++k) {
     if (!video_profiles[k]) {
       std::fprintf(stderr, "d455_ovss_producer: no matching video profile (%s %dx%d@%d)\n", cam_names[k], video_w,
                    video_h, video_fps);
+      if (dev.supports(RS2_CAMERA_INFO_USB_TYPE_DESCRIPTOR) &&
+          dev.get_info(RS2_CAMERA_INFO_USB_TYPE_DESCRIPTOR)[0] == '2')
+        std::fprintf(stderr, "d455_ovss_producer: the camera is on a USB 2 link; use a USB 3 port and cable\n");
       return 3;
     }
   }
   if (want_imu && (!gyro_profile || !accel_profile)) {
     std::fprintf(stderr, "d455_ovss_producer: motion profiles missing (gyro=%d accel=%d)\n", (int)!!gyro_profile,
                  (int)!!accel_profile);
+#ifdef __APPLE__
+    std::fprintf(stderr, "d455_ovss_producer: this librealsense gives no access to the IMU; run as root, and update "
+                         "it (brew upgrade librealsense)\n");
+#endif
     return 4;
   }
   if (!want_imu) {
@@ -286,7 +299,7 @@ int main(int argc, char **argv) {
   // --- 3. Emit header + camera record BEFORE opening sensors ------------
   SensorStreamWriter writer(stdout);
   std::mutex out_mu;
-  for (size_t k = 0; k < n_cams; ++k) {
+  for (size_t k = 0; want_video && k < n_cams; ++k) {
     auto intr = video_profiles[k].get_intrinsics();
     StreamCamera c;
     c.cam = static_cast<uint32_t>(k);
@@ -319,6 +332,20 @@ int main(int argc, char **argv) {
   bool shift_known = false, shift_warned = false;
   std::atomic<size_t> n_frames{0}, n_imu{0}, n_accel{0};
   std::atomic<size_t> n_cam_frames[2]{{0}, {0}};
+  std::atomic<int> video_clock{-1}, imu_clock{-1};
+  // Camera and IMU stamps are only comparable on one clock, and host arrival
+  // times carry USB jitter. Say so once, instead of letting VIO drift on it.
+  auto note_clock = [&](const rs2::frame &f, std::atomic<int> &mine, const std::atomic<int> &other, const char *what) {
+    const int clock = f.get_frame_timestamp_domain();
+    if (mine.exchange(clock) == clock)
+      return;
+    std::fprintf(stderr, "d455_ovss_producer: %s clock: %s\n", what,
+                 rs2_timestamp_domain_to_string(static_cast<rs2_timestamp_domain>(clock)));
+    if (clock == RS2_TIMESTAMP_DOMAIN_SYSTEM_TIME)
+      std::fprintf(stderr, "d455_ovss_producer: warning: %s stamps are host arrival times, not the camera's\n", what);
+    if (other.load() >= 0 && other.load() != clock)
+      std::fprintf(stderr, "d455_ovss_producer: warning: camera and IMU are on different clocks\n");
+  };
   const d455::Pose imu_rot = d455::imu_out_from_device(imu_frame);
 
   // Called by the merger, with out_mu held, for each completed IMU sample.
@@ -338,6 +365,7 @@ int main(int argc, char **argv) {
     auto mf = f.as<rs2::motion_frame>();
     if (!mf)
       return;
+    note_clock(f, imu_clock, video_clock, "IMU");
     const double t = sec_from_hw_ms(mf.get_timestamp());
     const rs2_vector m = mf.get_motion_data();
     const d455::Vec3 v = {m.x, m.y, m.z};
@@ -363,6 +391,7 @@ int main(int argc, char **argv) {
         cam = k;
     if (cam == n_cams)
       return;
+    note_clock(vf, video_clock, imu_clock, "camera");
     const int w = vf.get_width();
     const int h = vf.get_height();
     const int stride = vf.get_stride_in_bytes();
@@ -451,6 +480,19 @@ int main(int argc, char **argv) {
     }
   };
 
+  for (auto s : dev.query_sensors()) {
+    try {
+      // One clock for the camera and the IMU, and the IMU's factory scale and
+      // bias. Both are librealsense's defaults; a viewer may have changed them.
+      if (s.supports(RS2_OPTION_GLOBAL_TIME_ENABLED))
+        s.set_option(RS2_OPTION_GLOBAL_TIME_ENABLED, 1.f);
+      if (s.supports(RS2_OPTION_ENABLE_MOTION_CORRECTION))
+        s.set_option(RS2_OPTION_ENABLE_MOTION_CORRECTION, 1.f);
+    } catch (const rs2::error &e) {
+      std::fprintf(stderr, "d455_ovss_producer: warning: cannot set clock or IMU correction: %s\n", e.what());
+    }
+  }
+
   if (want_imu) {
     try {
       motion_sensor.open({gyro_profile, accel_profile});
@@ -463,7 +505,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (use_ir) {
+  if (want_video && use_ir) {
     try {
       if (video_sensor.supports(RS2_OPTION_EMITTER_ENABLED)) {
         video_sensor.set_option(RS2_OPTION_EMITTER_ENABLED, keep_emitter ? 1.f : 0.f);
@@ -474,7 +516,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  try {
+  if (want_video) try {
     video_sensor.open(std::vector<rs2::stream_profile>(video_profiles.begin(), video_profiles.end()));
     video_sensor.start(on_video);
     std::fprintf(stderr, "d455_ovss_producer: video sensor started (%s %dx%d@%d, IMU frame %s)\n",
@@ -506,7 +548,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  try {
+  if (want_video) try {
     video_sensor.stop();
     video_sensor.close();
   } catch (...) {

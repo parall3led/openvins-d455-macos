@@ -1,4 +1,7 @@
 build/
+/native/
+*.ovss
+*.ovvr
 .DS_Store
 *.tum
 *.bag
