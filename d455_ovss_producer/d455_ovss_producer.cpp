@@ -18,6 +18,11 @@
 // is given: the projected pattern moves with the camera, so features tracked on
 // it break the static-scene assumption of VIO.
 //
+// Frames are stamped at mid-exposure, as OVSS requires: librealsense's stamp is
+// the start of readout, so it is moved back by the device's own metadata. With
+// auto-exposure that shift changes from frame to frame, which the estimator's
+// single camera-IMU time offset cannot absorb.
+//
 // --write-calib FILE writes a Kalibr camchain-imucam for exactly the cameras
 // selected (and the --imu-frame chosen) from the device's own calibration, then
 // exits without streaming. Use it as relative_config_imucam for OpenVINS.
@@ -29,6 +34,7 @@
 
 #include "device_calib.h"
 #include "kalibr_chain.h"
+#include "timing.h"
 #include "utils/sensor_stream.h"
 
 #include <algorithm>
@@ -57,46 +63,6 @@ namespace {
 std::atomic<bool> g_stop{false};
 void on_sigint(int) { g_stop.store(true, std::memory_order_relaxed); }
 
-struct AccelInterp {
-  std::mutex mu;
-  double prev_t = 0, cur_t = 0;
-  double prev[3]{}, cur[3]{};
-  bool have_cur = false, have_prev = false;
-  void push(double t, double x, double y, double z) {
-    std::lock_guard<std::mutex> lk(mu);
-    if (have_cur) {
-      prev_t = cur_t;
-      for (int i = 0; i < 3; ++i) prev[i] = cur[i];
-      have_prev = true;
-    }
-    cur_t = t;
-    cur[0] = x; cur[1] = y; cur[2] = z;
-    have_cur = true;
-  }
-  // Returns false until we have both samples OR the hw clock wrapped (prev_t
-  // past cur_t); the caller should treat that as "not yet enough data" rather
-  // than a silent extrapolation.
-  bool interp(double t, double out[3]) {
-    std::lock_guard<std::mutex> lk(mu);
-    if (!have_cur) return false;
-    if (!have_prev || prev_t > cur_t) {
-      for (int i = 0; i < 3; ++i) out[i] = cur[i];
-      return have_prev;  // first sample: skip rather than ship extrapolation
-    }
-    if (t >= cur_t) {
-      for (int i = 0; i < 3; ++i) out[i] = cur[i];
-      return true;
-    }
-    if (t <= prev_t) {
-      for (int i = 0; i < 3; ++i) out[i] = prev[i];
-      return true;
-    }
-    const double u = (t - prev_t) / (cur_t - prev_t);
-    for (int i = 0; i < 3; ++i) out[i] = prev[i] + u * (cur[i] - prev[i]);
-    return true;
-  }
-};
-
 double sec_from_hw_ms(double hw_ms) { return hw_ms * 1e-3; }
 
 } // namespace
@@ -116,7 +82,7 @@ int main(int argc, char **argv) {
   std::string calib_path;   // --write-calib: write Kalibr chain and exit
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
   size_t preview_every = 10;
-  bool want_imu = true;
+  bool want_imu = true, raw_stamps = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--ir")
@@ -134,6 +100,8 @@ int main(int argc, char **argv) {
       calib_path = argv[++i];
     else if (a == "--no-imu")
       want_imu = false;
+    else if (a == "--raw-timestamps")
+      raw_stamps = true;
     else if (a == "--width" && i + 1 < argc)
       video_w = std::atoi(argv[++i]);
     else if (a == "--height" && i + 1 < argc)
@@ -149,6 +117,7 @@ int main(int argc, char **argv) {
                    "d455_ovss_producer [--ir | --stereo] [--emitter] [--no-imu] [--imu-frame optical|frd]\n"
                    "                   [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
+                   "                   [--raw-timestamps]\n"
                    "\n"
                    "  --ir             IR-left (cam0) instead of color\n"
                    "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
@@ -157,7 +126,9 @@ int main(int argc, char **argv) {
                    "                   frd: x forward, y right, z down (upright camera reads -z,\n"
                    "                   the level reference of the OpenVINS fork's static init)\n"
                    "  --write-calib F  write a Kalibr camchain-imucam for the selected cameras and\n"
-                   "                   IMU frame from the device's calibration, then exit\n");
+                   "                   IMU frame from the device's calibration, then exit\n"
+                   "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
+                   "                   moving them to mid-exposure (for comparison)\n");
       return 0;
     } else {
       std::fprintf(stderr, "d455_ovss_producer: unknown option or missing value: %s (see --help)\n", a.c_str());
@@ -343,39 +314,44 @@ int main(int argc, char **argv) {
   }
 
   // --- 4. Open sensors with their own callbacks -------------------------
-  AccelInterp accel;
+  d455::ImuMerger merger; // guarded by out_mu
+  double exposure_shift = 0; // s, last known; guarded by out_mu
+  bool shift_known = false, shift_warned = false;
   std::atomic<size_t> n_frames{0}, n_imu{0}, n_accel{0};
   std::atomic<size_t> n_cam_frames[2]{{0}, {0}};
   const d455::Pose imu_rot = d455::imu_out_from_device(imu_frame);
 
+  // Called by the merger, with out_mu held, for each completed IMU sample.
+  auto emit_imu = [&](double t, const d455::Vec3 &w, const d455::Vec3 &a) {
+    StreamImu s;
+    s.t = t;
+    d455::rotate(imu_rot, w.data(), s.w);
+    d455::rotate(imu_rot, a.data(), s.a);
+    s.temperature_c = std::numeric_limits<double>::quiet_NaN();
+    writer.imu(s);
+    n_imu.fetch_add(1);
+  };
+
   auto on_motion = [&](const rs2::frame &f) {
     if (g_stop.load())
       return;
-    if (auto mf = f.as<rs2::motion_frame>()) {
-      const double t = sec_from_hw_ms(mf.get_timestamp());
-      const rs2_vector v = mf.get_motion_data();
+    auto mf = f.as<rs2::motion_frame>();
+    if (!mf)
+      return;
+    const double t = sec_from_hw_ms(mf.get_timestamp());
+    const rs2_vector m = mf.get_motion_data();
+    const d455::Vec3 v = {m.x, m.y, m.z};
+    std::lock_guard<std::mutex> lk(out_mu);
+    try {
       if (mf.get_profile().stream_type() == RS2_STREAM_ACCEL) {
-        accel.push(t, v.x, v.y, v.z);
         n_accel.fetch_add(1);
+        merger.accel(t, v, emit_imu);
       } else if (mf.get_profile().stream_type() == RS2_STREAM_GYRO) {
-        double a[3];
-        if (!accel.interp(t, a))
-          return;
-        StreamImu s;
-        s.t = t;
-        const double w_dev[3] = {v.x, v.y, v.z};
-        d455::rotate(imu_rot, w_dev, s.w);
-        d455::rotate(imu_rot, a, s.a);
-        s.temperature_c = std::numeric_limits<double>::quiet_NaN();
-        std::lock_guard<std::mutex> lk(out_mu);
-        try {
-          writer.imu(s);
-          n_imu.fetch_add(1);
-        } catch (const std::exception &e) {
-          std::fprintf(stderr, "d455_ovss_producer: writer error (imu): %s\n", e.what());
-          g_stop.store(true);
-        }
+        merger.gyro(t, v, emit_imu);
       }
+    } catch (const std::exception &e) {
+      std::fprintf(stderr, "d455_ovss_producer: writer error (imu): %s\n", e.what());
+      g_stop.store(true);
     }
   };
 
@@ -395,7 +371,7 @@ int main(int argc, char **argv) {
     frame.cam = static_cast<uint32_t>(cam);
     frame.t = t;
     frame.exposure_s = 0.f;
-    // The IR pair shares one exposure and timestamp; an explicit key lets
+    // The IR pair shares one exposure and SDK timestamp; an explicit key lets
     // ov_msckf_replay bundle the views without relying on its 0.5 ms window.
     frame.sync_ns = n_cams > 1 ? static_cast<int64_t>(std::llround(t * 1e9)) : -1;
     frame.width = w;
@@ -422,7 +398,25 @@ int main(int argc, char **argv) {
       if (us > 0)
         frame.exposure_s = static_cast<float>(us * 1e-6);
     }
+    double shift = 0;
+    const bool have_shift =
+        !raw_stamps && vf.supports_frame_metadata(RS2_FRAME_METADATA_SENSOR_TIMESTAMP) &&
+        vf.supports_frame_metadata(RS2_FRAME_METADATA_FRAME_TIMESTAMP) &&
+        d455::mid_exposure_offset(vf.get_frame_metadata(RS2_FRAME_METADATA_SENSOR_TIMESTAMP),
+                                  vf.get_frame_metadata(RS2_FRAME_METADATA_FRAME_TIMESTAMP), shift);
     std::lock_guard<std::mutex> lk(out_mu);
+    if (have_shift) {
+      if (!shift_known)
+        std::fprintf(stderr, "d455_ovss_producer: frames stamped at mid-exposure (first shift %.3f ms)\n", shift * 1e3);
+      exposure_shift = shift;
+      shift_known = true;
+    } else if (!raw_stamps && !shift_warned) {
+      // Reuse the last shift rather than let one frame jump by it.
+      std::fprintf(stderr, "d455_ovss_producer: warning: frame without exposure timestamps; %s\n",
+                   shift_known ? "using the previous shift" : "stamping at start of readout");
+      shift_warned = true;
+    }
+    frame.t += exposure_shift;
     try {
       writer.frame(frame);
       n_frames.fetch_add(1);
@@ -529,7 +523,7 @@ int main(int argc, char **argv) {
     writer.end();
   } catch (...) {
   }
-  std::fprintf(stderr, "d455_ovss_producer: clean shutdown (frames=%zu imu=%zu accel=%zu)\n", n_frames.load(),
-               n_imu.load(), n_accel.load());
+  std::fprintf(stderr, "d455_ovss_producer: clean shutdown (frames=%zu imu=%zu accel=%zu motion dropped=%zu)\n",
+               n_frames.load(), n_imu.load(), n_accel.load(), merger.dropped());
   return 0;
 }
