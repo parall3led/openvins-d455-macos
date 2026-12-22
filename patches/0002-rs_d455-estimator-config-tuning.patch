@@ -3,7 +3,7 @@ From: parall3led <parall3led@users.noreply.github.com>
 Date: Mon, 1 Dec 2025 00:00:00 +0000
 Subject: [PATCH 2/2] rs_d455: estimator-config tuning for live D455 pipeline
 
-Four knobs that the shipped `config/rs_d455/estimator_config.yaml` doesn't
+Five knobs that the shipped `config/rs_d455/estimator_config.yaml` doesn't
 expose but that the live D455 pipeline needs:
 
 - `prop_window` / `zupt_prop_window`: propagation chunk size for the 200 Hz
@@ -13,11 +13,17 @@ expose but that the live D455 pipeline needs:
 - `init_gravity_max_angle`: widens the static-init tilt tolerance from the
   default to 45°, so a hand-held camera in an upright pose can initialize
   instead of rejecting the gravity vector as too off-axis.
+- `init_static_gravity_max_angle`: upstream now gives the static
+  initializer its own tilt gate (default 5°), measured from the IMU's -z
+  axis, and `init_gravity_max_angle` no longer reaches it. The D455 IMU is
+  y-down, so an upright camera reads 83-90° off and static initialization is
+  refused every time. 180° turns the gate off; the initializer builds its
+  gravity-aligned frame from the measured gravity at any attitude.
 
 Upstream: zauberflote1/open_vins @ master (apply with `git apply`).
 ---
- config/rs_d455/estimator_config.yaml | 5 +++++
- 1 file changed, 5 insertions(+)
+ config/rs_d455/estimator_config.yaml | 6 ++++++
+ 1 file changed, 6 insertions(+)
 
 diff --git a/config/rs_d455/estimator_config.yaml b/config/rs_d455/estimator_config.yaml
 index 2262953..3b0b5a8 100644
@@ -34,11 +40,12 @@ index 2262953..3b0b5a8 100644
  feat_rep_msckf: "GLOBAL_3D"
  feat_rep_slam: "ANCHORED_MSCKF_INVERSE_DEPTH"
  feat_rep_aruco: "ANCHORED_MSCKF_INVERSE_DEPTH"
-@@ -41,6 +45,7 @@ init_window_time: 2.0 # how many seconds to collect initialization information
+@@ -41,6 +45,8 @@ init_window_time: 2.0 # how many seconds to collect initialization information
  init_imu_thresh: 1.5 # threshold for variance of the accelerometer to detect a "jerk" in motion
  init_max_disparity: 10.0 # max disparity to consider the platform stationary (dependent on resolution)
  init_max_features: 50 # how many features to track during initialization (saves on computation)
 +init_gravity_max_angle: 45.0 # max tilt (deg) for static initialization to accept gravity alignment
++init_static_gravity_max_angle: 180.0 # static-init tilt gate from the IMU -z axis; the D455 IMU is y-down (upright reads ~90 deg)
 
  init_dyn_use: false # if dynamic initialization should be used
  init_dyn_mle_opt_calib: false # if we should optimize calibration during intialization (not recommended)
