@@ -63,8 +63,8 @@ inflated the way the filter expects:
 ovss-imu-cal still.ovss --reference d455 --for filter \
   --chain native/config/rs_d455/kalibr_imu_chain.yaml --output kalibr_imu_chain.yaml
 ```
- In the lab's
-rehearsal, an IMU five times noisier than its YAML left loops fine and made
+
+In the lab's rehearsal, an IMU five times noisier than its YAML left loops fine and made
 10 m lines up to 29% short.
 
 ## Open questions
