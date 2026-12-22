@@ -5,7 +5,8 @@
 #   docker build -f docker/Dockerfile -t openvins-d455 .
 # Run:
 #   docker run --rm -it openvins-d455
-# Live (Linux host only — macOS Docker can't pass USB): stereo IR with this
+# This image is for Linux hosts. On a Mac run scripts/build-macos.sh instead.
+# Live, with the camera plugged into the Linux host: IR-left with this
 # device's own calibration, trajectory and estimator results under /tmp.
 #   docker run --rm -it --privileged -v /dev:/dev -v /tmp:/tmp openvins-d455 d455_vio
 
@@ -13,14 +14,12 @@ FROM ubuntu:22.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-# Build deps. Boost trimmed to the two components OpenVINS actually links —
-# libboost-all-dev drags in ~400 MB of transitive packages we don't use.
+# Build deps. OpenVINS needs neither Ceres nor Boost at this revision.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       build-essential cmake git ca-certificates curl \
-      libeigen3-dev libopencv-dev libceres-dev libyaml-cpp-dev \
-      libboost-system-dev libboost-filesystem-dev \
+      libeigen3-dev libopencv-dev \
       libudev-dev libusb-1.0-0-dev libglfw3-dev libssl-dev; \
     rm -rf /var/lib/apt/lists/*
 
@@ -48,7 +47,8 @@ RUN set -eux; \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_OV_EVAL=OFF -DOV_BUILD_ZSTUDIO=OFF -DOV_BUILD_CALIB=OFF \
       -DOV_CORE_BUILD_TESTS=OFF -DOV_INIT_BUILD_TESTS=OFF \
-      -DOV_MSCKF_BUILD_TESTS=OFF -DENABLE_ROS=OFF; \
+      -DOV_MSCKF_BUILD_TESTS=OFF -DENABLE_ROS=OFF \
+      -DCMAKE_DISABLE_FIND_PACKAGE_Boost=ON; \
     cmake --build /opt/openvins/build -j"$(nproc)" --target ov_msckf_replay; \
     cmake -S /opt/openvins/tools/d455_ovss_producer \
           -B /opt/openvins/tools/d455_ovss_producer/build \

@@ -6,16 +6,16 @@ been tried on a real D455. The evidence is in
 
 ## 1. First hardware session (*not yet run*)
 
-1. Rebuild the image: `scripts/apply.sh`, then `docker build`. Images built
-   earlier, such as v9, have none of these fixes.
+1. Build: `./scripts/build-macos.sh`. Add `native/bin` to your `PATH`, or write
+   it out as below.
 2. Record one 20 m loop back onto a taped mark. Hold still 3 s, shake, set
    down, wait 1 s, then walk:
-   `d455_vio --record loop20_a.ovss --results loop20_a.ovvr --tum loop20_a.tum`
+   `sudo native/bin/d455_vio --record loop20_a.ovss --results loop20_a.ovvr --tum loop20_a.tum`
 3. Read the producer's messages. Expect `IR emitter off` and `frames stamped
-   at mid-exposure`. A warning about missing exposure timestamps means the VM
-   is not passing frame metadata.
+   at mid-exposure`. The camera and IMU clocks should both read `Global Time`.
+   Report any `warning:` line before walking further.
 4. Check the recording before walking more. Run
-   `d455_vio --replay loop20_a.ovss --keep-config`, then
+   `native/bin/d455_vio --replay loop20_a.ovss --keep-config`, then
    `node tools/preflight.mjs loop20_a.ovss <config dir>/estimator_config.yaml`
    from [mavlink-wasm-demo](https://github.com/parall3led/mavlink-wasm-demo).
 5. If it passes, record the rest of the
@@ -54,7 +54,8 @@ Worth doing if step 2 does not settle, or to confirm its answer.
 5. Put `%YAML:1.0` back on the result and run `d455_vio --calib` with it.
 
 Measure the IMU noise too, with
-[ovss-imu-cal](https://github.com/parall3led/ovss-imu-cal). In the lab's
+[ovss-imu-cal](https://github.com/parall3led/ovss-imu-cal), on 2-3 hours of
+`d455_ovss_producer --imu-only` with the camera at rest. In the lab's
 rehearsal, an IMU five times noisier than its YAML left loops fine and made
 10 m lines up to 29% short.
 
@@ -67,7 +68,6 @@ rehearsal, an IMU five times noisier than its YAML left loops fine and made
 - **Dynamic initialization.** Untested here in a case where the static
   initializer does not fire first.
 - **ArUco anchors** (`use_aruco: true`). Untried.
-- **`zstudio`.** `patches/0003` adds a live OVSS connection. The unmerged
-  `fix/ovss-viewer-ci` branch has a fuller version, plus the guided-trial and
-  tripod-check scripts. Its timing fixes are already here.
+- **zstudio's own bridge.** `build-macos.sh --studio` builds it: RGB, IMU at
+  400 Hz and brightness control. Compare it with this producer on the same walk.
 - **Navigation supervisor.** Not connected to the estimator yet.
