@@ -1,0 +1,101 @@
+# Findings
+
+What the live trial and the synthetic runs showed. OpenVINS is the pinned
+revision (zauberflote1/open_vins 420c565) with this repo's patches.
+
+## How the synthetic numbers were made
+
+[`synth_d455`](https://github.com/parall3led/mavlink-wasm-demo/blob/main/src/synth_d455.cpp)
+renders a textured room along a walked route with exact ground truth. The
+recording's IMU was relabelled to FRD axes, as `--imu-frame frd` does, and run
+through `d455_vio --replay`. Scores come from Trajectory Lab's `bench.mjs`.
+
+They are a **best case**: even light, rich texture, no motion blur, and an IMU
+exactly as noisy as its YAML. The camera starts pitched 7°. Unless noted, each
+figure is the median of three runs, with the range in brackets.
+
+## Live trial (13 December 2026)
+
+One guided out-and-back run: 2,120 poses over 71 s, no ground truth. The
+estimate passed 1.5 m after 20.5 s, peaked at 109 m, and moved 17 m in the
+last 4 s. The result stream was not kept, so the cause cannot be separated.
+Known faults in that setup:
+
+- the IR-left stream ran against another unit's **color** calibration;
+- the IR dot projector was on, a pattern that moves with the camera;
+- frames were stamped at start of readout, not mid-exposure.
+
+A fourth possibility: a camera held still without zero-velocity updates drifts
+like this even when nothing is wrong (below). The next recording can tell.
+
+## Starting up
+
+| Same 20 m walk, camera pitched 7° | Tilt gate 5° (fork default) | Tilt gate 180° (`patches/0002`) |
+| --- | --- | --- |
+| IMU in camera axes | never starts | starts, 0.025 m RMSE |
+| IMU in FRD axes | starts late on wrong gravity, **1.2 m RMSE** | starts, 0.025 m RMSE |
+
+One run per cell. FRD axes alone are not enough, and the partial failure is
+the worse one because it produces a trajectory. CI replays a camera pitched
+10° to keep the gate open.
+
+**Without the shake**, six 10 m loops at 0.5–1.2 m/s all started, but only
+after the walk had begun, so the first part was lost. An earlier rehearsal saw
+smooth starts never initialize. Shake.
+
+**Dynamic initialization** (`init_dyn_use: true`) gave the same start
+time and error on those six loops, because the static initializer still fired first. With the
+shipped `init_dyn_use: false`, `patches/0001` has no effect at all.
+
+## Timing
+
+OVSS wants a frame's mid-exposure time. librealsense's stamp is the start of
+readout, half an exposure later. With auto-exposure the error changes from
+frame to frame, so the estimator's single time offset cannot absorb it. The
+old producer also paired each gyro sample with the last accelerometer reading,
+up to 4 ms old, instead of interpolating.
+
+| Stamps and accelerometer | 20 m loop, RMSE | 10 m line, scale error |
+| --- | ---: | ---: |
+| Old producer | 0.037 m (0.032 to 0.050) | +2.1% (+1.9 to +2.1) |
+| Mid-exposure stamps only | 0.029 m (0.028 to 0.030) | +1.1% (+0.7 to +1.2) |
+| Interpolation only | 0.038 m (0.034 to 0.040) | +1.7% (+1.4 to +1.7) |
+| Both (now) | 0.025 m (0.025 to 0.028) | +0.8% (+0.3 to +1.2) |
+
+This assumes exposure sweeping between 2 and 16 ms every 7 s. With a fixed
+exposure the stamp error is constant and online calibration removes it. The
+producer prints the first shift it applies; `--raw-timestamps` turns it off.
+
+## Standing still
+
+| 30 s still, one run each | Max drift |
+| --- | ---: |
+| Default | 14 m |
+| `d455_vio --still` | 0.05 m |
+
+Over 60 s the
+[lab's rehearsal](https://github.com/parall3led/mavlink-wasm-demo/blob/main/docs/rehearsal.md)
+saw 54–114 m without zero-velocity updates. It also saw them cost accuracy on
+moving runs: 20 m loops closed to 1.7% instead of 0.37%.
+
+## Calibrating from the recordings
+
+Online calibration reports the camera-IMU transform and time offset it
+converged to. Feeding that back repairs even another unit's calibration. Here
+the true unit was 8°, 8 cm, 30 ms and 5% of focal length off:
+
+| 20 m loops, calibration used | Gap, % of path | Calibration still moved by |
+| --- | ---: | --- |
+| Wrong one | 9.8% (3.5 to 14.2) | 6.9–8.5°, 3–16 cm, 24–34 ms |
+| From pass 1 | 2.6% (2.0 to 3.0) | 2.3–3.2°, 15–16 cm, 0.5–0.9 ms |
+| From pass 2 | 0.24% (0.23 to 0.49) | 0.2–0.3°, 1.4 cm, 0.3 ms |
+| From pass 3 | 0.22% (0.21 to 0.63) | under 0.1°, 0.6 cm, 0.1 ms |
+
+Repeat until it stops moving; one pass was not enough here.
+
+## What a loop does not show
+
+In the lab's rehearsal, 50 m loops came out 2.6–3.7% too large and still
+closed to 0.5%. Measure scale separately, with a taped line or a stop on a
+second mark. Its 50 m loops closed to 10–28 cm with a perfect calibration, so
+the "sub-10 cm over 50 m" this repo used to promise was not realistic.
