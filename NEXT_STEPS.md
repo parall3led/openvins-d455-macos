@@ -55,7 +55,15 @@ Worth doing if step 2 does not settle, or to confirm its answer.
 
 Measure the IMU noise too, with
 [ovss-imu-cal](https://github.com/parall3led/ovss-imu-cal), on 2-3 hours of
-`d455_ovss_producer --imu-only` with the camera at rest. In the lab's
+`sudo native/bin/d455_ovss_producer --imu-only > still.ovss` with the camera
+warmed up and at rest. Then write the values into a copy of the IMU chain,
+inflated the way the filter expects:
+
+```bash
+ovss-imu-cal still.ovss --reference d455 --for filter \
+  --chain native/config/rs_d455/kalibr_imu_chain.yaml --output kalibr_imu_chain.yaml
+```
+ In the lab's
 rehearsal, an IMU five times noisier than its YAML left loops fine and made
 10 m lines up to 29% short.
 
