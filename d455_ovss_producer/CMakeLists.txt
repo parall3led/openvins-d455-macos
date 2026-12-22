@@ -43,3 +43,30 @@ target_link_libraries(d455_ovss_producer PRIVATE ${REALSENSE2_LIBRARY})
 if (APPLE)
   target_compile_options(d455_ovss_producer PRIVATE -Wno-nan-infinity-disabled)
 endif()
+
+# Calibration-export and timing tests (from this repo's checkout; the staged upstream copy
+# has no tests/ directory). test_device_calib needs no camera: it builds a
+# librealsense software device carrying known D455-like calibration.
+option(D455_BUILD_TESTS "Build the calibration-export and timing tests" OFF)
+if (D455_BUILD_TESTS)
+  enable_testing()
+  set(D455_TESTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
+  add_executable(test_kalibr_chain "${D455_TESTS_DIR}/test_kalibr_chain.cpp")
+  target_include_directories(test_kalibr_chain PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${D455_TESTS_DIR}")
+  add_test(NAME kalibr_chain
+           COMMAND test_kalibr_chain "${D455_TESTS_DIR}/data/kalibr_imucam_d455_stereo_frd.yaml")
+
+  add_executable(test_device_calib "${D455_TESTS_DIR}/test_device_calib.cpp")
+  target_include_directories(test_device_calib PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${D455_TESTS_DIR}" ${REALSENSE2_INCLUDE_DIR})
+  target_link_libraries(test_device_calib PRIVATE ${REALSENSE2_LIBRARY})
+  add_test(NAME device_calib COMMAND test_device_calib)
+
+  add_executable(test_timing "${D455_TESTS_DIR}/test_timing.cpp")
+  target_include_directories(test_timing PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME timing COMMAND test_timing)
+
+  foreach(t test_kalibr_chain test_device_calib test_timing)
+    target_compile_options(${t} PRIVATE -Wall -Wextra)
+  endforeach()
+endif()

@@ -60,12 +60,20 @@ jobs:
           test "$(uname -m)" = arm64
           cmake -S d455_ovss_producer -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$(brew --prefix librealsense)" \
-            -DOV_CORE_INCLUDE="$RUNNER_TEMP/open_vins/ov_core/src"
+            -DOV_CORE_INCLUDE="$RUNNER_TEMP/open_vins/ov_core/src" \
+            -DD455_BUILD_TESTS=ON
           cmake --build build --parallel 2
           file build/d455_ovss_producer
           build/d455_ovss_producer --help 2>&1 | tee producer-help.txt
-          grep -q -- '--no-imu' producer-help.txt
+          for opt in --no-imu --stereo --imu-frame --write-calib --raw-timestamps; do
+            grep -q -- "$opt" producer-help.txt
+          done
+          status=0
+          build/d455_ovss_producer --bogus || status=$?
+          test "$status" -eq 2
         shell: bash
+      - name: Calibration export against a software device, and sample timing
+        run: ctest --test-dir build --output-on-failure
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -93,15 +101,41 @@ jobs:
         run: |
           docker run --rm openvins-ci:local bash -euc '
             test "$(id -u)" != 0
-            for exe in ov_msckf_replay d455_ovss_producer; do
+            for exe in ov_msckf_replay d455_ovss_producer d455_vio; do
               path=$(command -v "$exe")
               test -x "$path"
-              ldd "$path" | tee /tmp/linkage
-              if grep -q "not found" /tmp/linkage; then exit 1; fi
+              if head -c4 "$path" | grep -q ELF; then
+                ldd "$path" | tee /tmp/linkage
+                if grep -q "not found" /tmp/linkage; then exit 1; fi
+              fi
             done
+            d455_vio --help
             d455_ovss_producer --help
             test -r /opt/openvins/config/rs_d455/estimator_config.yaml
           '
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Mono and two-camera replays through d455_vio with the golden calibration
+        env:
+          UPSTREAM_DIR: ${{ runner.temp }}/open_vins
+        run: |
+          python -m pip install numpy opencv-python-headless
+          work="$RUNNER_TEMP/e2e"
+          mkdir -p "$work" && chmod 777 "$work"
+          python tests/stereo_replay_check.py make "$work/stereo.ovss"
+          chain=kalibr_imucam_d455_stereo_frd.yaml
+          for mode in mono stereo; do
+            flag=(); if [ "$mode" = stereo ]; then flag=(--stereo); fi
+            docker run --rm -v "$work:/work" -v "$PWD/tests/data:/data:ro" openvins-ci:local \
+              d455_vio "${flag[@]}" --replay /work/stereo.ovss --calib "/data/$chain" \
+                       --tum "/work/$mode.tum" --results "/work/$mode.ovvr" || {
+                status=$?
+                # 3 = never initialized, expected of the two-camera run (see the check's docstring)
+                [ "$mode" = stereo ] && [ "$status" -eq 3 ] || exit "$status"
+              }
+            python tests/stereo_replay_check.py check "$work/$mode.ovvr" "tests/data/$chain"
+          done
   upstream-drift:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04

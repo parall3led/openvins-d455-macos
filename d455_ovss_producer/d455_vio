@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# d455_vio -- run OpenVINS on a D455 with a calibration that matches the
+# cameras actually streamed.
+#
+#   d455_vio [options] [-- producer options]
+#
+#   --stereo        IR-left + IR-right as two time-synchronized cameras
+#                   (default: IR-left only). The pinned OpenVINS fork has
+#                   stereo matching disabled, so each camera tracks its own
+#                   features; use_stereo stays off unless you --set it.
+#   --calib FILE    Kalibr camchain-imucam to use (e.g. Kalibr's output) instead
+#                   of the device's own calibration. IMU axes must be "frd".
+#   --record FILE   also save the live sensor stream (and FILE.kalibr.yaml)
+#   --replay FILE   run on a recorded stream instead of the camera; uses
+#                   FILE.kalibr.yaml unless --calib is given
+#   --tum FILE      trajectory output        (default: $TMPDIR/d455_traj.tum)
+#   --results FILE  OpenVINS result stream   (default: $TMPDIR/d455_results.ovvr)
+#                   its log goes to FILE.log
+#   --still         the camera will not move after the start (tripod, bench rest):
+#                   turns on zero-velocity updates. Leave it off for moving runs,
+#                   where they cost accuracy.
+#   --set KEY=VAL   override one estimator_config.yaml key (repeatable)
+#   --keep-config   keep the generated config directory and print its path
+#
+# The base config is $OPENVINS_CONFIG (default /opt/openvins/config/rs_d455).
+# Each run copies it, writes the camera chain for this device, sets the camera
+# count and camera sync, and declares the D455's global shutters. Ctrl-C stops the
+# camera; the estimator then finishes the frames it has and exits cleanly.
+#
+# Start every run the same way: hold still 3 s, shake firmly for 1-2 s, set the
+# camera back, wait 1 s, then move. The estimator starts on a jolt that follows
+# a still spell; without one it starts late or never. Exit status 3 means it
+# never started.
+set -euo pipefail
+
+producer=${D455_PRODUCER:-d455_ovss_producer}
+replay_bin=${OV_REPLAY:-ov_msckf_replay}
+base=${OPENVINS_CONFIG:-/opt/openvins/config/rs_d455}
+tmp=${TMPDIR:-/tmp}
+stereo=0 still=0 calib= record= replay= keep=0
+tum="$tmp/d455_traj.tum" results="$tmp/d455_results.ovvr"
+overrides=() extra=()
+
+die() { echo "d455_vio: $*" >&2; exit 2; }
+need() { [[ $# -ge 2 && -n $2 ]] || die "$1 needs a value"; }
+
+while (($#)); do
+  case $1 in
+    --stereo) stereo=1 ;;
+    --calib) need "$@"; calib=$2; shift ;;
+    --record) need "$@"; record=$2; shift ;;
+    --replay) need "$@"; replay=$2; shift ;;
+    --tum) need "$@"; tum=$2; shift ;;
+    --results) need "$@"; results=$2; shift ;;
+    --set) need "$@"; [[ $2 == *=* ]] || die "--set wants KEY=VALUE"; overrides+=("$2"); shift ;;
+    --still) still=1 ;;
+    --keep-config) keep=1 ;;
+    -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
+    --) shift; extra=("$@"); break ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[[ -z $replay || -z $record ]] || die "--record and --replay are exclusive"
+[[ -f $base/estimator_config.yaml ]] || die "no estimator_config.yaml in $base (set OPENVINS_CONFIG)"
+if [[ -n $replay ]]; then
+  [[ -f $replay ]] || die "no such stream: $replay"
+  [[ -n $calib ]] || calib="$replay.kalibr.yaml"
+  [[ -f $calib ]] || die "replay needs the calibration it was recorded with: $calib (or pass --calib)"
+fi
+
+ncam=$((stereo ? 2 : 1))
+cams=(--imu-frame frd)
+if ((stereo)); then cams+=(--stereo); else cams+=(--ir); fi
+
+cfg=$(mktemp -d "$tmp/d455_cfg.XXXXXX")
+if ((!keep)); then trap 'rm -rf "$cfg"' EXIT; fi
+cp -R "$base"/. "$cfg"/
+chain="$cfg/kalibr_imucam_chain.yaml"
+if [[ -n $calib ]]; then
+  [[ -f $calib ]] || die "no such calibration: $calib"
+  cp "$calib" "$chain"
+else
+  "$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"} --write-calib "$chain"
+fi
+found=$(grep -cE '^cam[0-9]+:' "$chain" || true)
+((found >= ncam)) || die "calibration has $found camera(s); this run streams $ncam"
+
+estimator="$cfg/estimator_config.yaml"
+set_key() {
+  local key=$1 value=$2
+  if grep -qE "^$key:" "$estimator"; then
+    sed -i.bak -E "s|^$key:.*|$key: $value|" "$estimator" && rm -f "$estimator.bak"
+  else
+    printf '%s: %s\n' "$key" "$value" >>"$estimator"
+  fi
+}
+set_key max_cameras "$ncam"
+set_key use_stereo false  # forced off by the fork anyway; avoids its R&D warning
+if ((stereo)); then set_key force_camera_sync true; fi
+for ((i = 0; i < ncam; i++)); do set_key "cam${i}_shutter" '"global"'; done
+if ((still)); then set_key try_zupt true; fi
+for kv in ${overrides[@]+"${overrides[@]}"}; do set_key "${kv%%=*}" "${kv#*=}"; done
+if ((keep)); then echo "d455_vio: config in $cfg" >&2; fi
+
+# A result from an earlier run must not pass for this one's.
+log="$results.log"
+rm -f "$tum" "$results" "$log"
+# Results go to the file, the log to both the terminal and its own file.
+estimate() { { "$replay_bin" "$estimator" --tum "$tum" 2>&1 >&3 | tee -i "$log" >&2; } 3>"$results"; }
+
+if [[ -n $replay ]]; then
+  echo "d455_vio: replaying $replay with $ncam camera(s)" >&2
+  estimate <"$replay"
+else
+  if [[ -n $record ]]; then
+    cp "$chain" "$record.kalibr.yaml"
+    sink=(tee -i "$record")
+  else
+    sink=(cat)
+  fi
+  echo "d455_vio: streaming $ncam camera(s); Ctrl-C to stop" >&2
+  echo "d455_vio: hold still 3 s, shake firmly 1-2 s, set it back, wait 1 s, then move" >&2
+  # Only the producer reacts to Ctrl-C; it ends the stream so the estimator
+  # drains its queue and writes a complete trajectory and result stream.
+  trap ':' INT
+  "$producer" "${cams[@]}" ${extra[@]+"${extra[@]}"} | "${sink[@]}" |
+    (trap '' INT; estimate)
+fi
+
+poses=$(grep -vc '^#' "$tum" 2>/dev/null || true)
+if ((${poses:-0} == 0)); then
+  echo "d455_vio: the estimator never started." >&2
+  if grep -q 'static init denied' "$log"; then
+    echo "  It refused the camera's tilt; init_static_gravity_max_angle in the base config" >&2
+    echo "  should be 180 (patches/0002 sets it; or add --set init_static_gravity_max_angle=180)." >&2
+  elif ((stereo)); then
+    echo "  Two-camera runs start less readily; record, then --replay without --stereo." >&2
+  else
+    echo "  Most likely it saw no jolt after a still spell: hold still 3 s, then shake firmly." >&2
+  fi
+  echo "  Estimator log: $log" >&2
+  exit 3
+fi
+echo "d455_vio: $poses poses in $tum; estimator results in $results" >&2

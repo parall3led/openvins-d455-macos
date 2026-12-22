@@ -1,5 +1,11 @@
 name: Navigation supervisor
-on: [push, pull_request, workflow_dispatch]
+# Pull requests already cover their branch; running its pushes too would only
+# queue a second macOS runner, which GitHub is short of.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
