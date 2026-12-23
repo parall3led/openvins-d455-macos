@@ -8,17 +8,20 @@ been tried on a real D455. The evidence is in
 
 1. Build: `./scripts/build-macos.sh`. Add `native/bin` to your `PATH`, or write
    it out as below.
-2. Record one 20 m loop back onto a taped mark. Hold still 3 s, shake, set
-   down, wait 1 s, then walk:
+2. Set the camera down and check it: `sudo native/bin/d455_check camera`. Fix
+   anything it reports before recording.
+3. Record one 20 m loop back onto a taped mark. Hold still 3 s, shake, set
+   down, wait 1 s, then walk. Hold it on the mark for 3 s before Ctrl-C:
    `sudo native/bin/d455_vio --record loop20_a.ovss --results loop20_a.ovvr --tum loop20_a.tum`
-3. Read the producer's messages. Expect `IR emitter off` and `frames stamped
+4. Read the producer's messages. Expect `IR emitter off` and `frames stamped
    at mid-exposure`. The camera and IMU clocks should both read `Global Time`.
    Report any `warning:` line before walking further.
-4. Check the recording before walking more. Run
+5. Check the run: `native/bin/d455_check run loop20_a.ovvr`. Then check the
+   recording before walking more. Run
    `native/bin/d455_vio --replay loop20_a.ovss --keep-config`, then
    `node tools/preflight.mjs loop20_a.ovss <config dir>/estimator_config.yaml`
    from [mavlink-wasm-demo](https://github.com/parall3led/mavlink-wasm-demo).
-5. If it passes, record the rest of the
+6. If it passes, record the rest of the
    [no-mocap protocol](https://github.com/parall3led/mavlink-wasm-demo/blob/main/docs/no-mocap-protocol.md),
    three of each. Use `--still` only for its zero-velocity stationary runs
    (`still_zupt`).

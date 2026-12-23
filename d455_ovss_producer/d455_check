@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Check the camera before a run, and the trajectory after one.
+
+  sudo d455_check camera [--stereo]     10 s with the camera at rest: rates, gaps,
+                                        shared clock, frozen images, gyro and gravity
+  d455_check camera FILE.ovss           the same on a recording made at rest
+  d455_check run FILE.ovvr              a loop that ends where it began, held still
+  d455_check run FILE.ovvr --line       a run that ends somewhere else
+  d455_check run FILE.ovvr --still      a camera that never moved (d455_vio --still)
+
+Prints what it measured, then every problem found. Exit status: 0 passed,
+1 failed, 2 bad usage. With sudo only the camera program stays root.
+Standard library only.
+"""
+import argparse
+import math
+import os
+from pathlib import Path
+import platform
+import shutil
+import statistics
+import struct
+import subprocess
+import sys
+
+FPS, IMU_HZ = 30, 200
+
+
+def read(stream, size):
+    data = stream.read(size)
+    if len(data) != size:
+        raise EOFError("the stream is cut off")
+    return data
+
+
+def unpack(stream, layout):
+    return struct.unpack(layout, read(stream, struct.calcsize(layout)))
+
+
+def header(stream, magic, what):
+    head = stream.read(8)
+    if not head:
+        raise EOFError(f"no {what} data")
+    if head != magic + struct.pack("<I", 1):
+        raise ValueError(f"not a {what} (version 1)")
+
+
+# --- camera ----------------------------------------------------------------
+def check_camera(stream):
+    """Read one OVSS stream of a resting camera; return the problems found."""
+    header(stream, b"OVSS", "sensor stream")
+    names, frames, first, changed, imu = {}, {}, {}, set(), []
+    while True:
+        tag = read(stream, 1)
+        if tag == b"C":
+            cam, *_, distortion = unpack(stream, "<Iii4dI")
+            read(stream, 8 * distortion)
+            names[cam] = read(stream, unpack(stream, "<BdI")[2]).decode()
+            frames[cam] = []
+        elif tag == b"I":
+            imu.append(unpack(stream, "<8d")[:7])
+        elif tag == b"F":
+            cam, t, _, _, width, height = unpack(stream, "<Idfqii")
+            pixels = read(stream, width * height)
+            frames.setdefault(cam, []).append(t)
+            if first.setdefault(cam, pixels) != pixels:
+                changed.add(cam)
+        elif tag == b"E":
+            break
+        else:
+            raise ValueError(f"unknown sensor record {tag!r}")
+
+    problems = []
+
+    def timing(name, times, nominal):
+        if len(times) < 2 * nominal:
+            problems.append(f"{name}: only {len(times)} samples")
+            return
+        steps = [b - a for a, b in zip(times, times[1:])]
+        if not all(math.isfinite(s) and s > 0 for s in steps):
+            problems.append(f"{name}: timestamps repeat or run backwards")
+            return
+        rate = len(steps) / (times[-1] - times[0])
+        print(f"{name}: {len(times)} samples, {rate:.1f} Hz, longest gap {max(steps) * 1000:.0f} ms")
+        if abs(rate / nominal - 1) > 0.1:
+            problems.append(f"{name}: {rate:.1f} Hz, expected {nominal}")
+        if max(steps) > 5 / nominal:
+            problems.append(f"{name}: a {max(steps) * 1000:.0f} ms gap; data was dropped")
+
+    if not frames:
+        problems.append("no camera in the stream")
+    imu_times = [s[0] for s in imu]
+    timing("IMU", imu_times, IMU_HZ)
+    for cam, times in sorted(frames.items()):
+        name = names.get(cam, f"camera {cam}")
+        timing(name, times, FPS)
+        if times and cam not in changed:
+            problems.append(f"{name}: every image is identical; the video is frozen")
+        if times and imu:
+            shared = min(times[-1], imu_times[-1]) - max(times[0], imu_times[0])
+            print(f"{name}: {max(0.0, shared):.1f} s shared with the IMU")
+            if not shared >= 5:
+                problems.append(f"{name}: under 5 s shared with the IMU; they may be on different clocks")
+    if imu:
+        spin = statistics.fmean(math.hypot(*s[1:4]) for s in imu)
+        gravity = statistics.fmean(math.hypot(*s[4:7]) for s in imu)
+        # The means alone hide a shake: it averages out to gravity.
+        shake = math.sqrt(sum(statistics.pvariance([s[k] for s in imu]) for k in (4, 5, 6)))
+        print(f"at rest: gyro {spin:.4f} rad/s, acceleration {gravity:.3f} m/s^2, varying by {shake:.3f}")
+        if not spin <= 0.1:
+            problems.append("gyro reads rotation; was the camera at rest?")
+        if not 9 < gravity < 10.6:
+            problems.append("acceleration is not gravity; was the camera at rest?")
+        if not shake <= 0.3:
+            problems.append("acceleration varies too much; was the camera at rest?")
+    return problems
+
+
+def capture(stereo, seconds):
+    here = Path(os.path.abspath(__file__)).parent
+    built = here / "d455_ovss_producer"
+    producer = os.environ.get("D455_PRODUCER") or (
+        str(built) if built.is_file() else shutil.which("d455_ovss_producer"))
+    if not producer:
+        sys.exit("d455_check: no d455_ovss_producer; run scripts/build-macos.sh, then native/bin/d455_check")
+    command = [producer, "--stereo" if stereo else "--ir", "--seconds", str(seconds)]
+    if platform.system() == "Darwin" and os.geteuid() != 0:
+        print("d455_check: macOS needs root for the camera (only for the camera)", file=sys.stderr)
+        subprocess.run(["sudo", "-v"], check=True)
+        command.insert(0, "sudo")
+    print(f"d455_check: leave the camera at rest for {seconds} s", file=sys.stderr)
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as camera:
+        if os.geteuid() == 0 and int(os.environ.get("SUDO_UID", 0)):
+            os.setgroups([])
+            os.setgid(int(os.environ["SUDO_GID"]))
+            os.setuid(int(os.environ["SUDO_UID"]))
+        try:
+            problems = check_camera(camera.stdout)
+        except (EOFError, ValueError) as error:
+            problems = [str(error)]
+    if camera.returncode:
+        problems.append(f"the camera program failed with status {camera.returncode}")
+    return problems
+
+
+# --- run -------------------------------------------------------------------
+def read_run(stream):
+    """States, tracks per view and the clean-end flag of one OVVR result stream."""
+    header(stream, b"OVVR", "result stream")
+    states, views, clean = [], [], False
+    while True:
+        tag = stream.read(1)
+        if not tag:
+            break
+        if tag == b"S":
+            v = unpack(stream, "<d4d3d3d3d3d3d3dB")
+            read(stream, 64 * v[-1])
+            _, flags, slam, msckf = unpack(stream, "<dBII")
+            if flags & 1:
+                states.append((v[0], v[5:8], math.hypot(*v[20:23]), bool(flags & 2), slam + msckf))
+        elif tag == b"T":
+            t, _, n = unpack(stream, "<dII")
+            read(stream, 12 * n)
+            views.append((t, n))
+        elif tag == b"P":
+            read(stream, 13 * unpack(stream, "<dI")[1])
+        elif tag == b"M":
+            read(stream, unpack(stream, "<BI")[1])
+        elif tag == b"E":
+            clean = bool(read(stream, 1)[0])
+            break
+        else:
+            raise ValueError(f"unknown result record {tag!r}")
+    return states, views, clean
+
+
+def settled(t, xyz):
+    """First pose after the start-up shake: half a second within 3 cm, early on."""
+    for i, start in enumerate(t):
+        if start - t[0] > 8:
+            break
+        window = [p for s, p in zip(t[i:i + 200], xyz[i:]) if s <= start + 0.5]
+        if t[-1] >= start + 0.5 and max(math.dist(xyz[i], p) for p in window) < 0.03:
+            return i
+    return 0
+
+
+def check_run(stream, mode="loop"):
+    """Judge one result stream; return the problems found."""
+    states, views, clean = read_run(stream)
+    problems = [] if clean else ["the estimator did not finish cleanly; the result is incomplete"]
+    if len(states) < 2:
+        return problems + ["the estimator never started: hold still 3 s, then shake firmly"]
+    t = [s[0] for s in states]
+    xyz = [s[1] for s in states]
+    if not all(math.isfinite(v) for p in xyz for v in p):
+        return problems + ["the position is not finite; the filter diverged"]
+    steps = [b - a for a, b in zip(t, t[1:])]
+    if min(steps) <= 0:
+        return problems + ["timestamps repeat or run backwards"]
+
+    begin = settled(t, xyz)
+    t, xyz, states = t[begin:], xyz[begin:], states[begin:]
+    start = xyz[0]
+    away = [math.dist(start, p) for p in xyz]
+    coarse = xyz[::3]
+    path = sum(math.dist(a, b) for a, b in zip(coarse, coarse[1:]))
+    # Over 6 frames (0.2 s), so that one filter correction does not count as speed.
+    speed = max((math.dist(a, b) / (v - u) for a, b, u, v in zip(xyz, xyz[6:], t, t[6:])), default=0.0)
+    gap = statistics.median(d for s, d in zip(t, away) if s >= t[-1] - 1)
+    hold = [p for s, p in zip(t, xyz) if s >= t[-1] - 2]
+    creep = max(math.dist(hold[0], p) for p in hold)
+
+    print(f"{t[-1] - t[0]:.1f} s, path {path:.2f} m, farthest {max(away):.2f} m, top speed {speed:.2f} m/s")
+    print(f"end to start {gap:.3f} m; moved {creep:.3f} m in the last 2 s; "
+          f"own position uncertainty {states[-1][2]:.3f} m")
+    print("  from |  away (m) | tracks | used by filter | uncertainty (m)")
+    width = max(5.0, (t[-1] - t[0]) / 12)
+    for k in range(int((t[-1] - t[0]) / width) + 1):
+        low, high = t[0] + k * width, t[0] + (k + 1) * width
+        rows = [(s, d) for s, d in zip(states, away) if low <= s[0] < high]
+        if not rows:
+            continue
+        seen = [n for s, n in views if low <= s < high]
+        tracks = f"{statistics.median(seen):.0f}" if seen else "-"
+        print(f"{k * width:5.0f} s | {max(d for _, d in rows):9.2f} | {tracks:>6} | "
+              f"{statistics.median(s[4] for s, _ in rows):14.0f} | {max(s[2] for s, _ in rows):.3f}")
+
+    if max(steps) > 0.5:
+        problems.append(f"no pose for {max(steps):.1f} s; tracking was interrupted")
+    if speed > 4:
+        problems.append(f"{speed:.1f} m/s is faster than anyone walks; the estimate ran away")
+    if mode == "still":
+        if max(away) > 0.10:
+            problems.append(f"drifted {max(away):.2f} m while at rest (was d455_vio given --still?)")
+        return problems
+    if creep > 0.10:
+        problems.append(f"moved {creep:.2f} m in the last 2 s: drift, or it was not held still at the end")
+    if max(away) < 0.3:
+        problems.append("never went 0.3 m from the start; for a camera at rest use --still")
+    elif mode == "loop" and gap > max(0.15, 0.02 * path):
+        problems.append(f"ended {gap:.2f} m from the start ({100 * gap / path:.1f}% of the path); "
+                        "drift, or it was not put back on the mark")
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="d455_check", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="what", required=True)
+    camera = sub.add_parser("camera", help="camera and IMU at rest")
+    camera.add_argument("stream", nargs="?", type=Path, help="check this .ovss instead of the camera")
+    camera.add_argument("--stereo", action="store_true", help="both infrared cameras")
+    camera.add_argument("--seconds", type=int, default=10)
+    run = sub.add_parser("run", help="an estimator result")
+    run.add_argument("results", type=Path, help=".ovvr from d455_vio --results")
+    mode = run.add_mutually_exclusive_group()
+    mode.add_argument("--line", dest="mode", action="store_const", const="line")
+    mode.add_argument("--still", dest="mode", action="store_const", const="still")
+    args = parser.parse_args()
+    if args.what == "camera" and args.seconds < 6:
+        parser.error("--seconds must be at least 6")
+    try:
+        if args.what == "run":
+            with args.results.open("rb") as stream:
+                problems = check_run(stream, args.mode or "loop")
+        elif args.stream:
+            with args.stream.open("rb") as stream:
+                problems = check_camera(stream)
+        else:
+            problems = capture(args.stereo, args.seconds)
+    except (OSError, EOFError, ValueError, subprocess.CalledProcessError) as error:
+        problems = [str(error)]
+    except KeyboardInterrupt:
+        problems = ["interrupted"]
+    for problem in problems:
+        print(f"FAIL: {problem}")
+    if not problems:
+        print("PASS")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

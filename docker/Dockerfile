@@ -1,4 +1,4 @@
-# OpenVINS (zauberflote1 fork) + librealsense + D455 OVSS producer.
+# OpenVINS (Tupi VINS) + librealsense + D455 OVSS producer.
 # Minimal Ubuntu, no ROS — the replay binary is ROS-free.
 #
 # Build (from repo root, with upstream open_vins + patches applied):
@@ -42,7 +42,11 @@ RUN set -eux; \
 WORKDIR /opt
 COPY . /opt/openvins
 
+# Upstream compiles for the CPU of the build machine (-march=native), so an image
+# built on one PC, or restored from CI's cache, can die on another with "illegal
+# instruction". x86-64-v3 (AVX2) runs on PCs from about 2013 on.
 RUN set -eux; \
+    sed -i 's/-march=native/-march=x86-64-v3/' /opt/openvins/ov_*/CMakeLists.txt; \
     cmake -S /opt/openvins -B /opt/openvins/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_OV_EVAL=OFF -DOV_BUILD_ZSTUDIO=OFF -DOV_BUILD_CALIB=OFF \

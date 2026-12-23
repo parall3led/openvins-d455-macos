@@ -59,10 +59,10 @@ jobs:
       - name: Camera program options
         run: |
           native/bin/d455_ovss_producer --help 2>&1 | tee producer-help.txt
-          for opt in --no-imu --imu-only --stereo --imu-frame --write-calib --raw-timestamps; do
+          for opt in --no-imu --imu-only --seconds --stereo --imu-frame --write-calib --raw-timestamps; do
             grep -q -- "$opt" producer-help.txt
           done
-          for bad in "--bogus" "--no-imu --imu-only"; do
+          for bad in "--bogus" "--no-imu --imu-only" "--seconds 0"; do
             status=0
             native/bin/d455_ovss_producer $bad || status=$?
             test "$status" -eq 2

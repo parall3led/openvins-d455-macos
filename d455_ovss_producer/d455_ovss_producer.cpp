@@ -81,6 +81,7 @@ int main(int argc, char **argv) {
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
   size_t preview_every = 10;
   bool want_imu = true, want_video = true, raw_stamps = false;
+  int seconds = 0;  // 0: until Ctrl-C
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--ir")
@@ -100,7 +101,13 @@ int main(int argc, char **argv) {
       want_imu = false;
     else if (a == "--imu-only")
       want_video = false;
-    else if (a == "--raw-timestamps")
+    else if (a == "--seconds" && i + 1 < argc) {
+      seconds = std::atoi(argv[++i]);
+      if (seconds <= 0) {
+        std::fprintf(stderr, "d455_ovss_producer: --seconds wants a positive number\n");
+        return 2;
+      }
+    } else if (a == "--raw-timestamps")
       raw_stamps = true;
     else if (a == "--width" && i + 1 < argc)
       video_w = std::atoi(argv[++i]);
@@ -117,7 +124,7 @@ int main(int argc, char **argv) {
                    "d455_ovss_producer [--ir | --stereo] [--emitter] [--no-imu] [--imu-frame optical|frd]\n"
                    "                   [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
-                   "                   [--raw-timestamps] [--imu-only]\n"
+                   "                   [--raw-timestamps] [--imu-only] [--seconds N]\n"
                    "\n"
                    "  --ir             IR-left (cam0) instead of color\n"
                    "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
@@ -128,6 +135,7 @@ int main(int argc, char **argv) {
                    "  --write-calib F  write a Kalibr camchain-imucam for the selected cameras and\n"
                    "                   IMU frame from the device's calibration, then exit\n"
                    "  --imu-only       no camera: a long still capture for ovss-imu-cal\n"
+                   "  --seconds N      stop by itself after N seconds\n"
                    "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
                    "                   moving them to mid-exposure (for comparison)\n");
       return 0;
@@ -533,10 +541,13 @@ int main(int argc, char **argv) {
 
   std::fprintf(stderr, "d455_ovss_producer: streaming. Ctrl-C to stop.\n");
 
-  auto last_stat = std::chrono::steady_clock::now();
+  const auto started = std::chrono::steady_clock::now();
+  auto last_stat = started;
   while (!g_stop.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     auto now = std::chrono::steady_clock::now();
+    if (seconds > 0 && now - started >= std::chrono::seconds(seconds))
+      break;
     if (std::chrono::duration_cast<std::chrono::seconds>(now - last_stat).count() >= 2) {
       if (n_cams > 1)
         std::fprintf(stderr, "d455_ovss_producer: frames=%zu (left %zu, right %zu) imu=%zu accel=%zu\n",
