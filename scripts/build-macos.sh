@@ -53,6 +53,7 @@ cmake --build "$native/build/producer" --parallel "$jobs"
 ln -sfn "$native/build/openvins/ov_msckf/ov_msckf_replay" "$native/bin/ov_msckf_replay"
 ln -sfn "$native/build/producer/d455_ovss_producer" "$native/bin/d455_ovss_producer"
 ln -sfn "$root/d455_ovss_producer/d455_vio" "$native/bin/d455_vio"
+ln -sfn "$root/d455_ovss_producer/d455_check" "$native/bin/d455_check"
 ln -sfn "$src/config" "$native/config"
 
 if ((studio)); then
@@ -66,7 +67,8 @@ if ((studio)); then
 fi
 
 echo
-echo "Built. Plug in the D455 (USB 3) and run:"
+echo "Built. Plug in the D455 (USB 3), leave it at rest and check it, then run:"
+echo "  sudo $native/bin/d455_check camera"
 echo "  sudo $native/bin/d455_vio"
 if ((studio)); then
   echo "Live viewer, in two terminals:"

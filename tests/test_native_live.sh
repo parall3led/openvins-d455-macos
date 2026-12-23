@@ -26,6 +26,7 @@ esac
 exec cat "$work/stream.ovss"
 EOF
 chmod +x "$bin/d455_ovss_producer"
+cp "$(dirname "$vio")/d455_check" "$bin/d455_check"
 
 live() {  # name, command...
   local name=$1; shift
@@ -44,8 +45,20 @@ live plain "$bin/d455_vio"
 expected=$([[ $(uname -s) == Darwin ]] && echo 0 || id -u)
 [[ $(sort -u "$work/camera_uid") == "$expected" ]] || { echo "wrong user for the camera" >&2; exit 1; }
 
+# The camera check runs the same program the same way. The stand-in is shaken
+# half way, so the check must read it to the end and say so.
+sudo rm -f "$work/camera_uid"
+status=0; sudo "$bin/d455_check" camera --stereo > "$work/check.txt" || status=$?
+cat "$work/check.txt"
+[[ $status -eq 1 && $(cat "$work/camera_uid") == 0 ]] || { echo "camera check: exit $status" >&2; exit 1; }
+grep -q 'd455_ir_right: 180 samples, 30.0 Hz' "$work/check.txt"
+grep -q 'varies too much' "$work/check.txt"
+grep -q 'IMU: 1200 samples, 200.0 Hz' "$work/check.txt"
+
 # A camera that cannot be opened must fail, not hang or look like a run.
 printf '#!/bin/sh\necho "no camera" >&2\nexit 3\n' > "$bin/d455_ovss_producer"
 status=0; sudo "$bin/d455_vio" --tum "$work/none.tum" || status=$?
 [[ $status -eq 3 && ! -e $work/none.tum ]] || { echo "missing camera not reported (exit $status)" >&2; exit 1; }
+status=0; sudo "$bin/d455_check" camera > "$work/check.txt" || status=$?
+[[ $status -eq 1 ]] && grep -q 'failed with status 3' "$work/check.txt" || { echo "camera check missed a dead camera" >&2; exit 1; }
 echo "native live runs OK"

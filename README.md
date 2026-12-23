@@ -27,6 +27,7 @@ sudo native/bin/d455_vio          # D455 on USB 3; Ctrl-C to stop
 | `d455_ovss_producer/d455_vio` | **Launcher.** Streams IR-left (or `--stereo` for both IR cameras), writes this device's own camera/IMU calibration into a per-run copy of the OpenVINS config, and keeps both the TUM trajectory and the estimator's result stream. `--record` / `--replay` re-run the same capture with different settings; `--calib` swaps in another calibration; `--still` is for a camera that will not move. |
 | `d455_ovss_producer/kalibr_chain.h`, `device_calib.h` | Kalibr `camchain-imucam` export from librealsense's intrinsics and extrinsics graph (`d455_ovss_producer --write-calib`), plus the IMU-axis relabeling (`--imu-frame frd`) |
 | `scripts/build-macos.sh` | Native build with Homebrew into `native/`. `--studio` adds zstudio, the live viewer, and its own camera bridge |
+| `d455_ovss_producer/d455_check` | Checks the camera at rest before a run, and the trajectory after one |
 | `scripts/upstream.sh`, `apply.sh` | The pinned OpenVINS revision, and the script that stages it with this repo's patch and producer |
 | `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerances including the static-init gate an upright D455 needs, GPU flag) |
 | `docker/Dockerfile` | The same pipeline for a **Linux** host, with a non-root runtime user |
@@ -82,6 +83,7 @@ timing. No camera needed.
 ## Run
 
 ```bash
+sudo native/bin/d455_check camera                      # first: 10 s with the camera at rest
 sudo native/bin/d455_vio                               # IR-left, Ctrl-C to stop
 sudo native/bin/d455_vio --stereo --record walk.ovss   # both IR cameras, keep the capture
 native/bin/d455_vio --replay walk.ovss --set num_pts=300   # re-run it with one change
@@ -131,6 +133,21 @@ written with the same options.
 the filter runs on the IMU alone and drifts by metres. `--still` turns on
 zero-velocity updates, which hold it to centimetres. Do not use it for moving
 runs: it freezes the state while a walk is starting and costs scale.
+
+**Checking a run.** `d455_check` says PASS, or lists what is wrong:
+
+- `sudo native/bin/d455_check camera` (`--stereo` for both cameras) runs the
+  camera for 10 s at rest. It fails on a wrong frame or IMU rate, dropped data,
+  camera and IMU on different clocks, a frozen image, or gyro and gravity
+  readings that do not fit a camera at rest.
+- `native/bin/d455_check run loop20_a.ovvr` checks a loop that ends on its
+  starting mark and is held still there for 3 s. It fails when the estimate
+  ends more than 2% of the path (at least 15 cm) from its start, creeps during
+  the hold, runs away, or was interrupted. Use `--line` for a run that ends
+  elsewhere and `--still` for a tripod run.
+
+It catches a bad session on the spot. It does not measure accuracy; that takes
+the scoring below.
 
 **Scoring bench runs.** Name recordings after their route and keep the result
 stream:
