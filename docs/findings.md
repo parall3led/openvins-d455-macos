@@ -114,3 +114,22 @@ In the lab's rehearsal, 50 m loops came out 2.6–3.7% too large and still
 closed to 0.5%. Measure scale separately, with a taped line or a stop on a
 second mark. Its 50 m loops closed to 10–28 cm with a perfect calibration, so
 the "sub-10 cm over 50 m" this repo used to promise was not realistic.
+
+## IMU noise values
+
+The IMU here is as noisy as RPNG measured a real D455 to be over 20 hours, the
+measurement behind the `rs_d455` config. Each recording was replayed with three
+IMU chains. Tupi VINS 0c7f1e0, eight seeds per route, medians with the range in
+brackets, alignment without scale:
+
+| White noise, random walk | 20 m loop, RMSE | 10 m line, scale error | 20 m, lens covered, RMSE |
+| --- | ---: | ---: | ---: |
+| As measured | 0.028 m (0.020 to 0.043) | +1.1% (+0.7 to +1.2) | 0.024 m (0.017 to 0.026) |
+| x2, x10 (`rs_d455`) | 0.028 m (0.022 to 0.037) | +1.1% (+0.8 to +1.4) | 0.022 m (0.016 to 0.027) |
+| x10, x100 | 0.040 m (0.025 to 0.065) | +2.2% (+1.6 to +2.7) | 0.049 m (0.027 to 0.054) |
+
+- The usual margin costs nothing, and measuring a normal D455 gains nothing here.
+- Too much margin does cost. Tupi reports the same from real recordings: with a
+  further x5 / x10 over the `rs_d455` values, D455 runs diverged.
+- The simulated IMU has no scale error, temperature drift or vibration, which is
+  what the margin is for. This cannot show that the raw values are safe.

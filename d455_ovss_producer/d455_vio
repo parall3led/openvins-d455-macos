@@ -15,6 +15,9 @@
 #                   features; use_stereo stays off unless you --set it.
 #   --calib FILE    Kalibr camchain-imucam to use (e.g. Kalibr's output) instead
 #                   of the device's own calibration. IMU axes must be "frd".
+#   --imu-chain FILE  kalibr_imu_chain.yaml to use, e.g. your unit's noise from
+#                   ovss-imu-cal --for filter --chain ... (default: the base
+#                   config's, measured on somebody else's D455 and inflated)
 #   --record FILE   also save the live sensor stream (and FILE.kalibr.yaml)
 #   --replay FILE   run on a recorded stream instead of the camera; uses
 #                   FILE.kalibr.yaml unless --calib is given
@@ -54,7 +57,7 @@ fi
 # it read from the camera. The sensor stream is then on stdin.
 piped_chain=${D455_VIO_PIPED_CHAIN:-}
 tmp=${TMPDIR:-/tmp}
-stereo=0 still=0 calib= record= replay= keep=0
+stereo=0 still=0 calib= imu_chain= record= replay= keep=0
 tum="$tmp/d455_traj.tum" results="$tmp/d455_results.ovvr"
 overrides=() extra=()
 
@@ -65,6 +68,7 @@ while (($#)); do
   case $1 in
     --stereo) stereo=1 ;;
     --calib) need "$@"; calib=$2; shift ;;
+    --imu-chain) need "$@"; imu_chain=$2; shift ;;
     --record) need "$@"; record=$2; shift ;;
     --replay) need "$@"; replay=$2; shift ;;
     --tum) need "$@"; tum=$2; shift ;;
@@ -85,6 +89,22 @@ if [[ -n $replay ]]; then
   [[ -f $replay ]] || die "no such stream: $replay"
   [[ -n $calib ]] || calib="$replay.kalibr.yaml"
   [[ -f $calib ]] || die "replay needs the calibration it was recorded with: $calib (or pass --calib)"
+fi
+
+# Checked before the camera starts: a bad file must not cost a walk.
+if [[ -n $imu_chain ]]; then
+  [[ -f $imu_chain ]] || die "no such IMU chain: $imu_chain"
+  grep -q '^imu0:' "$imu_chain" || die "$imu_chain is not an IMU chain (no imu0:); write one with ovss-imu-cal --chain"
+  [[ $(head -n 1 "$imu_chain") == %YAML:1.0* ]] || die "$imu_chain must start with %YAML:1.0, or OpenCV cannot read it"
+  for key in {accelerometer,gyroscope}_{noise_density,random_walk}; do
+    value=$(sed -nE "s/^[[:space:]]+$key:[[:space:]]*([^[:space:]#]+).*/\1/p" "$imu_chain")
+    awk -v v="$value" 'BEGIN { exit !(v ~ /^[0-9.]+([eE][-+]?[0-9]+)?$/ && v + 0 > 0) }' ||
+      die "$imu_chain: $key must be one positive number, got '$(printf '%s' "$value" | tr '\n' ' ')'"
+  done
+  if [[ -z $piped_chain ]] && grep -q 'ovss-imu-cal, as measured' "$imu_chain"; then
+    echo "d455_vio: warning: $imu_chain holds the noise as measured, with no margin for what" >&2
+    echo "  the filter does not model; ovss-imu-cal --for filter adds the usual one" >&2
+  fi
 fi
 
 ncam=$((stereo ? 2 : 1))
@@ -124,6 +144,10 @@ if [[ -n $calib ]]; then
   cp "$calib" "$chain"
 else
   if [[ -n $piped_chain ]]; then cat "$piped_chain" >"$chain"; else "${camera[@]}" --write-calib - >"$chain"; fi
+fi
+if [[ -n $imu_chain ]]; then
+  cp "$imu_chain" "$cfg/kalibr_imu_chain.yaml"
+  echo "d455_vio: IMU noise from $imu_chain" >&2
 fi
 found=$(grep -cE '^cam[0-9]+:' "$chain" || true)
 ((found >= ncam)) || die "calibration has $found camera(s); this run streams $ncam"
