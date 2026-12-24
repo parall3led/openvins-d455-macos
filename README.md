@@ -87,8 +87,9 @@ sudo native/bin/d455_check camera                      # first: 10 s with the ca
 sudo native/bin/d455_vio                               # IR-left, Ctrl-C to stop
 sudo native/bin/d455_vio --stereo --record walk.ovss   # both IR cameras, keep the capture
 native/bin/d455_vio --replay walk.ovss --set num_pts=300   # re-run it with one change
+native/bin/d455_vio --replay walk.ovss --imu-chain mine.yaml   # with your unit's IMU noise
 sudo native/bin/d455_vio --still                       # tripod: the camera will not move
-sudo native/bin/d455_ovss_producer --imu-only > still.ovss   # hours of IMU for ovss-imu-cal
+sudo native/bin/d455_ovss_producer --imu-only --seconds 10800 > still.ovss   # 3 h of IMU for ovss-imu-cal
 ```
 
 **Start every run the same way:** hold still 3 s, shake firmly for 1–2 s, set

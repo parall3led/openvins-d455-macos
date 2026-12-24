@@ -39,7 +39,22 @@ live() {  # name, command...
   done
 }
 
+# The IMU chain comes from the user's folder and must get through sudo into the
+# estimator: noisier gyro values have to make it less sure of its orientation.
+# (Not of another path: vision never corrects this short stream.)
+sed -E 's/^( +gyroscope_noise_density:).*/\1 0.005/' "$work/config/rs_d455/kalibr_imu_chain.yaml" > "$work/imu.yaml"
 live with_sudo sudo "$bin/d455_vio"
+(cd "$work" && live imu_chain sudo "$bin/d455_vio" --imu-chain imu.yaml)
+python3 - "$work/with_sudo.ovvr" "$work/imu_chain.ovvr" <<'PY'
+import os, sys
+sys.path.insert(0, os.environ["UPSTREAM_DIR"] + "/zstudio/src")
+from zstudio.stream import VioState, read_results
+base, noisy = ([r for r in read_results(open(p, "rb")) if isinstance(r, VioState)][-1].sigma_ori[0] for p in sys.argv[1:])
+print(f"orientation uncertainty {base:.5f} rad, with the noisier IMU chain {noisy:.5f}")
+assert noisy > base, "--imu-chain changed nothing"
+PY
+status=0; sudo "$bin/d455_vio" --imu-chain "$chain" --tum "$work/bad.tum" || status=$?
+[[ $status -eq 2 ]] || { echo "a camera chain was accepted as an IMU chain (exit $status)" >&2; exit 1; }
 [[ $(sort -u "$work/camera_uid") == 0 ]] || { echo "the camera did not run as root" >&2; exit 1; }
 live plain "$bin/d455_vio"
 expected=$([[ $(uname -s) == Darwin ]] && echo 0 || id -u)

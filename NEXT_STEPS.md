@@ -56,19 +56,24 @@ Worth doing if step 2 does not settle, or to confirm its answer.
    `%YAML:1.0` first line, which PyYAML rejects.
 5. Put `%YAML:1.0` back on the result and run `d455_vio --calib` with it.
 
-Measure the IMU noise too, with
-[ovss-imu-cal](https://github.com/parall3led/ovss-imu-cal), on 2-3 hours of
-`sudo native/bin/d455_ovss_producer --imu-only > still.ovss` with the camera
-warmed up and at rest. Then write the values into a copy of the IMU chain,
-inflated the way the filter expects:
+## 4. Your unit's IMU noise
+
+Leave the camera on something solid for 3 hours, for example overnight. A cold
+start and the odd bump are fine;
+[ovss-imu-cal](https://github.com/parall3led/ovss-imu-cal) cuts them out.
 
 ```bash
+sudo native/bin/d455_ovss_producer --imu-only --seconds 10800 > still.ovss
 ovss-imu-cal still.ovss --reference d455 --for filter \
-  --chain native/config/rs_d455/kalibr_imu_chain.yaml --output kalibr_imu_chain.yaml
+  --chain native/config/rs_d455/kalibr_imu_chain.yaml --output my_imu.yaml
+native/bin/d455_vio --replay loop20_a.ovss --imu-chain my_imu.yaml
 ```
 
-In the lab's rehearsal, an IMU five times noisier than its YAML left loops fine and made
-10 m lines up to 29% short.
+Treat it as a check on the unit, not a way to gain accuracy. In simulation a
+normal D455 does equally well with the shipped values
+([findings](docs/findings.md#imu-noise-values)). It matters if yours is far from
+normal: in the lab's rehearsal, an IMU five times noisier than its YAML left
+loops fine and made 10 m lines up to 29% short.
 
 ## Open questions
 
