@@ -24,6 +24,8 @@ import subprocess
 import sys
 
 FPS, IMU_HZ = 30, 200
+TURN, MAX_SMEAR = 60, 5  # deg/s, px: a brisk turn by hand, and the blur worth warning about
+STARTUP = 8  # s: the shake and the setting down are over by then
 
 
 def read(stream, size):
@@ -50,17 +52,19 @@ def check_camera(stream):
     """Read one OVSS stream of a resting camera; return the problems found."""
     header(stream, b"OVSS", "sensor stream")
     names, frames, first, changed, imu = {}, {}, {}, set(), []
+    focal, exposures = {}, {}
     while True:
         tag = read(stream, 1)
         if tag == b"C":
-            cam, *_, distortion = unpack(stream, "<Iii4dI")
+            cam, _, _, focal[cam], *_, distortion = unpack(stream, "<Iii4dI")
             read(stream, 8 * distortion)
             names[cam] = read(stream, unpack(stream, "<BdI")[2]).decode()
             frames[cam] = []
         elif tag == b"I":
             imu.append(unpack(stream, "<8d")[:7])
         elif tag == b"F":
-            cam, t, _, _, width, height = unpack(stream, "<Idfqii")
+            cam, t, exposure, _, width, height = unpack(stream, "<Idfqii")
+            exposures.setdefault(cam, []).append(exposure)
             pixels = read(stream, width * height)
             frames.setdefault(cam, []).append(t)
             if first.setdefault(cam, pixels) != pixels:
@@ -101,6 +105,14 @@ def check_camera(stream):
             print(f"{name}: {max(0.0, shared):.1f} s shared with the IMU")
             if not shared >= 5:
                 problems.append(f"{name}: under 5 s shared with the IMU; they may be on different clocks")
+        # Not a fault at rest, but it decides whether a walk can be tracked.
+        # Auto-exposure settles in the first second or two.
+        exposure = statistics.median(exposures[cam][len(times) // 3:]) if times else 0
+        if exposure > 0:
+            smear = math.radians(TURN) * focal.get(cam, 0) * exposure
+            print(f"{name}: exposure {exposure * 1000:.1f} ms; a {TURN} deg/s turn smears the image {smear:.0f} px")
+            if smear > MAX_SMEAR:
+                print("  note: too long for walking. Add light, or run d455_vio ... -- --max-exposure 8")
     if imu:
         spin = statistics.fmean(math.hypot(*s[1:4]) for s in imu)
         gravity = statistics.fmean(math.hypot(*s[4:7]) for s in imu)
@@ -175,14 +187,20 @@ def read_run(stream):
 
 
 def settled(t, xyz):
-    """First pose after the start-up shake: half a second within 3 cm, early on."""
+    """Where the run proper begins: the last still spell of the start-up.
+
+    The estimator starts on the first jolt, so its first poses can hold still
+    for a moment with the shake still to come. A spell is half a second within
+    3 cm; the search ends after STARTUP seconds or once the camera is 1 m away.
+    """
+    begin = 0
     for i, start in enumerate(t):
-        if start - t[0] > 8:
+        if start - t[0] > STARTUP or math.dist(xyz[0], xyz[i]) > 1:
             break
         window = [p for s, p in zip(t[i:i + 200], xyz[i:]) if s <= start + 0.5]
         if t[-1] >= start + 0.5 and max(math.dist(xyz[i], p) for p in window) < 0.03:
-            return i
-    return 0
+            begin = i
+    return begin
 
 
 def check_run(stream, mode="loop"):
@@ -200,6 +218,7 @@ def check_run(stream, mode="loop"):
         return problems + ["timestamps repeat or run backwards"]
 
     begin = settled(t, xyz)
+    print(f"start-up: first {t[begin] - t[0]:.1f} s left out (shake and set-down)")
     t, xyz, states = t[begin:], xyz[begin:], states[begin:]
     start = xyz[0]
     away = [math.dist(start, p) for p in xyz]
@@ -231,6 +250,8 @@ def check_run(stream, mode="loop"):
     if speed > 4:
         problems.append(f"{speed:.1f} m/s is faster than anyone walks; the estimate ran away")
     if mode == "still":
+        if t[-1] - t[0] < 5:
+            problems.append(f"only {t[-1] - t[0]:.1f} s at rest after the start-up; leave it for 15 s or more")
         if max(away) > 0.10:
             problems.append(f"drifted {max(away):.2f} m while at rest (was d455_vio given --still?)")
         return problems

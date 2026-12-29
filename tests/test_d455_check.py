@@ -21,18 +21,18 @@ sys.dont_write_bytecode = True
 loader.exec_module(check)
 
 
-def recording(*, camera_offset=0, skip=(), gravity=9.81, spin=0.0, shake=0.0, frozen=(), end=True, cams=2):
+def recording(*, camera_offset=0, skip=(), gravity=9.81, spin=0.0, shake=0.0, frozen=(), end=True, cams=2, exposure=0.01, focal=4.):
     data = io.BytesIO()
     writer = SensorStreamWriter(data)
     for cam in range(cams):
-        writer.camera(cam, 4, 2, {"k": [4., 4., 2., 1.], "d": [0.] * 4}, 0., f"cam{cam}")
+        writer.camera(cam, 4, 2, {"k": [focal, focal, 2., 1.], "d": [0.] * 4}, 0., f"cam{cam}")
     for tick in range(3600):
         if tick % 3 == 0 and tick not in skip:
             writer.imu(1 + tick / 600, (spin, 0., 0.), (shake * math.sin(tick), 0., gravity))
         if tick % 20 == 0:
             for cam in range(cams):
                 pixels = np.full((2, 4), 0 if cam in frozen else tick // 20, dtype=np.uint8)
-                writer.frame(cam, 1 + tick / 600 + camera_offset, 0.01, pixels)
+                writer.frame(cam, 1 + tick / 600 + camera_offset, exposure, pixels)
     if end:
         writer.end()
     data.seek(0)
@@ -55,6 +55,13 @@ def test_camera_at_rest_passes():
 ])
 def test_camera_faults(fault, expected):
     assert any(expected in p for p in check.check_camera(recording(**fault)))
+
+
+@pytest.mark.parametrize("exposure, smear, warned", [(0.032, "14 px", True), (0.008, "4 px", False)])
+def test_long_exposure_is_a_note_not_a_failure(capsys, exposure, smear, warned):
+    assert check.check_camera(recording(exposure=exposure, focal=426.8)) == []
+    out = capsys.readouterr().out
+    assert smear in out and ("too long for walking" in out) == warned
 
 
 def test_truncated_recording():
@@ -120,3 +127,25 @@ def test_still():
     assert any("--still" in p for p in check.check_run(result(rest)))
     rest[:, 0] = np.linspace(0, .5, 600)
     assert any("at rest" in p for p in check.check_run(result(rest), "still"))
+
+
+def startup():
+    """The estimator starts on the first jolt: 0.7 s nearly still, then 3 s of
+    shaking, then the camera is set down 30 cm away."""
+    still = [(.005 * i / 21, 0, 0) for i in range(21)]
+    shake = [(.3 * i / 90 + .12 * math.sin(i / 2), .08 * math.sin(i / 3), 0) for i in range(90)]
+    return still + shake
+
+
+def test_startup_is_not_drift():
+    # First session on a real D455, 28 December 2026: failed with "drifted 0.43 m".
+    rest = [(.3 + .03 * math.exp(-i / 180), 0, 0) for i in range(1000)]
+    assert check.check_run(result(startup() + rest), "still") == []
+    drifting = [(.3 + .02 * i / 30, 0, 0) for i in range(1000)]
+    assert any("at rest" in p for p in check.check_run(result(startup() + drifting), "still"))
+    assert any("leave it" in p for p in check.check_run(result(startup() + rest[:200]), "still"))
+
+
+def test_loop_is_measured_from_the_mark():
+    lap = loop()[60:] + [.6, 0, 0]  # set down on the mark, 60 cm from where it was shaken
+    assert check.check_run(result([*startup(), *lap])) == []

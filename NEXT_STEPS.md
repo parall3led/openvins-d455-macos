@@ -4,7 +4,12 @@ The code side is ready for hardware. Nothing below marked *not yet run* has
 been tried on a real D455. The evidence is in
 [`docs/findings.md`](docs/findings.md).
 
-## 1. First hardware session (*not yet run*)
+## 1. First hardware session (started 28 December 2026)
+
+Steps 1 and 2 and a desk run are done
+([results](docs/findings.md#first-native-session-28-december-2026)). The loop is
+*not yet run*: exposure was 32 ms, too long to walk with. Get it under about
+10 ms first, with more light, then with `-- --max-exposure 8` if needed.
 
 1. Build: `./scripts/build-macos.sh`. Add `native/bin` to your `PATH`, or write
    it out as below.

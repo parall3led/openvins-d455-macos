@@ -88,6 +88,7 @@ sudo native/bin/d455_vio                               # IR-left, Ctrl-C to stop
 sudo native/bin/d455_vio --stereo --record walk.ovss   # both IR cameras, keep the capture
 native/bin/d455_vio --replay walk.ovss --set num_pts=300   # re-run it with one change
 native/bin/d455_vio --replay walk.ovss --imu-chain mine.yaml   # with your unit's IMU noise
+sudo native/bin/d455_vio --record walk.ovss -- --max-exposure 8   # dim room: cap motion blur
 sudo native/bin/d455_vio --still                       # tripod: the camera will not move
 sudo native/bin/d455_ovss_producer --imu-only --seconds 10800 > still.ovss   # 3 h of IMU for ovss-imu-cal
 ```
@@ -129,6 +130,12 @@ The TUM trajectory can be plotted with `evo_traj` or `ov_eval`. The producer
 and replay binary still compose by hand (`d455_ovss_producer --ir
 --imu-frame frd | ov_msckf_replay …`) as long as the config's chain was
 written with the same options.
+
+**Exposure.** In a dim room auto-exposure uses the whole frame time, and at 32 ms
+a 60°/s turn smears the image by 14 px. `d455_check camera` prints the exposure
+and that smear. Add light first. `-- --max-exposure 8` then caps the exposure at
+8 ms and lets the camera raise its gain instead, so the image gets noisier, or
+too dark if the room is.
 
 **Zero-velocity updates.** A camera that does not move gives no parallax, so
 the filter runs on the IMU alone and drifts by metres. `--still` turns on
