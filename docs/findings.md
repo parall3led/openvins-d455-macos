@@ -49,20 +49,30 @@ The macOS build on a real D455 (firmware 5.17.0.10), indoors at night.
 
 - **Camera at rest: pass.** IMU 199.8 Hz, longest gap 5 ms; IR-left 30.0 Hz,
   longest gap 34 ms; both clocks `Global Time`; acceleration 9.862 m/s².
-- **Desk run (`--still`): the estimator starts and holds.** 1,204 poses from
-  1,289 frames, about 119 features, and no movement in the last 2 s. Counted
-  from 8 s after the start, with the camera set down, it moved at most 4.9 cm
-  over 32 s, and it was still settling: 2.6 cm from 12 s, 0.9 cm from 20 s,
-  0.2 cm from 30 s.
-  `d455_check` failed the run for "0.43 m of drift". It was counting the shake
-  and the set-down: the estimator starts on the first jolt, and the checker took
-  a quiet half second right after that for the end of the start-up. It now uses
-  the last still spell in the first 8 s.
-- **Exposure was 32 ms in every frame after the first 2 s**, nearly the whole
-  frame time. At this focal length a 60°/s turn smears that by 14 px. A resting
-  camera does not show the problem; a walk would.
+- **Desk runs (`--still`): the estimator starts and holds.** Drift is the
+  farthest it moved after the camera was set down; ZUPT disparity is how far the
+  tracked points jitter from frame to frame.
 
-`--max-exposure` was added because of this. It is *not yet run* on a camera.
+  | | No cap | `--max-exposure 8` |
+  | --- | ---: | ---: |
+  | Exposure | 32.0 ms | 8.0 ms |
+  | Drift | 4.9 cm over 32 s | 1.0 cm over 15 s |
+  | Tracks | about 119 | about 133 |
+  | ZUPT disparity | about 0.1 px | about 0.45 px |
+  | Brightness | not measured | 29 of 255 |
+
+  One run each, so the drift figures are not a comparison.
+- **32 ms is nearly the whole frame time.** At this focal length a 60°/s turn
+  smears it by 14 px. A resting camera does not show that; a walk would.
+- **The cap works, but the room was too dark for it.** The jitter rose about
+  fourfold, close to the 0.5 px where zero-velocity updates stop. Some frames
+  went over. More light is the fix, not a longer exposure.
+- **`d455_check` failed both runs for the shake.** The estimator starts on the
+  first jolt, and the second shake ended over 8 s later. The checker looked for
+  rest in the estimated position, with a time limit. It now looks in the
+  images: tracked points stay put only when the camera does. Through the real
+  estimator, a synthetic late shake then passes (1 to 2 cm) and a resting run
+  without zero-velocity updates still fails (12.6 m).
 
 ## Starting up
 

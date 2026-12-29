@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Check the camera before a run, and the trajectory after one.
 
-  sudo d455_check camera [--stereo]     10 s with the camera at rest: rates, gaps,
-                                        shared clock, frozen images, gyro and gravity
+  sudo d455_check camera [--stereo] [--max-exposure MS]
+                                        10 s with the camera at rest: rates, gaps,
+                                        shared clock, frozen images, gyro and gravity,
+                                        exposure and brightness
   d455_check camera FILE.ovss           the same on a recording made at rest
   d455_check run FILE.ovvr              a loop that ends where it began, held still
   d455_check run FILE.ovvr --line       a run that ends somewhere else
@@ -25,7 +27,7 @@ import sys
 
 FPS, IMU_HZ = 30, 200
 TURN, MAX_SMEAR = 60, 5  # deg/s, px: a brisk turn by hand, and the blur worth warning about
-STARTUP = 8  # s: the shake and the setting down are over by then
+STARTUP = 20  # s: a loop has left its mark by then
 
 
 def read(stream, size):
@@ -52,7 +54,7 @@ def check_camera(stream):
     """Read one OVSS stream of a resting camera; return the problems found."""
     header(stream, b"OVSS", "sensor stream")
     names, frames, first, changed, imu = {}, {}, {}, set(), []
-    focal, exposures = {}, {}
+    focal, exposures, light = {}, {}, {}
     while True:
         tag = read(stream, 1)
         if tag == b"C":
@@ -65,7 +67,11 @@ def check_camera(stream):
         elif tag == b"F":
             cam, t, exposure, _, width, height = unpack(stream, "<Idfqii")
             exposures.setdefault(cam, []).append(exposure)
+            if len(exposures[cam]) % FPS == 0:
+                light.setdefault(cam, []).append(None)
             pixels = read(stream, width * height)
+            if light.get(cam) and light[cam][-1] is None:
+                light[cam][-1] = sum(pixels) / len(pixels)
             frames.setdefault(cam, []).append(t)
             if first.setdefault(cam, pixels) != pixels:
                 changed.add(cam)
@@ -111,6 +117,8 @@ def check_camera(stream):
         if exposure > 0:
             smear = math.radians(TURN) * focal.get(cam, 0) * exposure
             print(f"{name}: exposure {exposure * 1000:.1f} ms; a {TURN} deg/s turn smears the image {smear:.0f} px")
+            if light.get(cam):
+                print(f"{name}: brightness {light[cam][-1]:.0f} of 255")
             if smear > MAX_SMEAR:
                 print("  note: too long for walking. Add light, or run d455_vio ... -- --max-exposure 8")
     if imu:
@@ -128,7 +136,7 @@ def check_camera(stream):
     return problems
 
 
-def capture(stereo, seconds):
+def capture(stereo, seconds, max_exposure=None):
     here = Path(os.path.abspath(__file__)).parent
     built = here / "d455_ovss_producer"
     producer = os.environ.get("D455_PRODUCER") or (
@@ -136,6 +144,8 @@ def capture(stereo, seconds):
     if not producer:
         sys.exit("d455_check: no d455_ovss_producer; run scripts/build-macos.sh, then native/bin/d455_check")
     command = [producer, "--stereo" if stereo else "--ir", "--seconds", str(seconds)]
+    if max_exposure is not None:
+        command += ["--max-exposure", str(max_exposure)]
     if platform.system() == "Darwin" and os.geteuid() != 0:
         print("d455_check: macOS needs root for the camera (only for the camera)", file=sys.stderr)
         subprocess.run(["sudo", "-v"], check=True)
@@ -157,7 +167,7 @@ def capture(stereo, seconds):
 
 # --- run -------------------------------------------------------------------
 def read_run(stream):
-    """States, tracks per view and the clean-end flag of one OVVR result stream."""
+    """States, the tracked points of each view, and the clean-end flag of one OVVR stream."""
     header(stream, b"OVVR", "result stream")
     states, views, clean = [], [], False
     while True:
@@ -171,9 +181,8 @@ def read_run(stream):
             if flags & 1:
                 states.append((v[0], v[5:8], math.hypot(*v[20:23]), bool(flags & 2), slam + msckf))
         elif tag == b"T":
-            t, _, n = unpack(stream, "<dII")
-            read(stream, 12 * n)
-            views.append((t, n))
+            t, cam, n = unpack(stream, "<dII")
+            views.append((t, cam, {i: (u, v) for i, u, v in struct.iter_unpack("<Iff", read(stream, 12 * n))}))
         elif tag == b"P":
             read(stream, 13 * unpack(stream, "<dI")[1])
         elif tag == b"M":
@@ -186,20 +195,56 @@ def read_run(stream):
     return states, views, clean
 
 
-def settled(t, xyz):
-    """Where the run proper begins: the last still spell of the start-up.
+def rests(views):
+    """Spells (first, last time) in which the camera was at rest, by the images alone.
 
-    The estimator starts on the first jolt, so its first poses can hold still
-    for a moment with the shake still to come. A spell is half a second within
-    3 cm; the search ends after STARTUP seconds or once the camera is 1 m away.
+    The estimate cannot say this: drift and motion look the same in it. In the
+    images, points stay put at rest and move many pixels in any hand. A view is
+    at rest when the median point moved under 3 px in each of the last 0.1, 0.25
+    and 0.5 s (three spans, so that a shake cannot return to the same place in
+    all of them) and enough points were followed to tell.
     """
-    begin = 0
-    for i, start in enumerate(t):
-        if start - t[0] > STARTUP or math.dist(xyz[0], xyz[i]) > 1:
+    views = [(t, points) for t, cam, points in views if cam == views[0][1]]
+    spells, at_rest = [], False
+    for k, (t, points) in enumerate(views):
+        moved, back = 0.0, k
+        for span in (0.1, 0.25, 0.5):
+            while back > 0 and views[back][0] > t - span + 0.005:
+                back -= 1
+            if views[back][0] > t - span + 0.005 or t - views[back][0] > span + 0.2:
+                moved = math.inf  # no view that long ago
+                break
+            old = views[back][1]
+            steps = [math.dist(old[i], xy) for i, xy in points.items() if i in old]
+            moved = max(moved, statistics.median(steps)) if len(steps) >= 10 else math.inf
+        still = moved < 3
+        if still and at_rest:
+            spells[-1][1] = t
+        elif still:
+            spells.append([t, t])
+        at_rest = still
+    return spells
+
+
+def between(t, low, high):
+    return [i for i, s in enumerate(t) if low <= s <= high]
+
+
+def on_the_mark(t, xyz, spells):
+    """The last pose at rest before the walk: the shake may come late, and a
+    pause for breath along the way (over 1 m off) is not the start."""
+    begin = None
+    for low, high in spells:
+        inside = between(t, low, high)
+        if not inside:
+            continue
+        if low - t[0] > STARTUP:
             break
-        window = [p for s, p in zip(t[i:i + 200], xyz[i:]) if s <= start + 0.5]
-        if t[-1] >= start + 0.5 and max(math.dist(xyz[i], p) for p in window) < 0.03:
-            begin = i
+        if begin is not None and max(math.dist(xyz[begin], p) for p in xyz[begin:inside[-1] + 1]) > 1:
+            break
+        if inside[-1] == len(t) - 1:  # the hold at the end, or a camera that never left
+            return inside[0] if begin is None else begin
+        begin = inside[-1]
     return begin
 
 
@@ -217,9 +262,25 @@ def check_run(stream, mode="loop"):
     if min(steps) <= 0:
         return problems + ["timestamps repeat or run backwards"]
 
-    begin = settled(t, xyz)
-    print(f"start-up: first {t[begin] - t[0]:.1f} s left out (shake and set-down)")
-    t, xyz, states = t[begin:], xyz[begin:], states[begin:]
+    spells = rests(views) if views else []
+    begin, end = 0, len(t)
+    if mode == "still":
+        # Judge the longest rest. Handling before and after it is not drift.
+        inside = max((between(t, *spell) for spell in spells), key=len, default=[])
+        rest = t[inside[-1]] - t[inside[0]] if inside else 0.0
+        if rest < 5:
+            return problems + [f"the images show the camera at rest for only {rest:.1f} s; set it down and leave it 15 s"]
+        begin, end = inside[0], inside[-1] + 1
+        print(f"at rest by the images from {t[begin] - t[0]:.1f} s to {t[end - 1] - t[0]:.1f} s of {t[-1] - t[0]:.1f} s")
+    else:
+        mark = on_the_mark(t, xyz, spells)
+        if mark is None:
+            print("never seen at rest before the walk; measured from the first pose")
+        else:
+            begin = mark
+            print(f"left the mark {t[begin] - t[0]:.1f} s after the first pose")
+    t, xyz, states = t[begin:end], xyz[begin:end], states[begin:end]
+    steps = [b - a for a, b in zip(t, t[1:])]
     start = xyz[0]
     away = [math.dist(start, p) for p in xyz]
     coarse = xyz[::3]
@@ -240,7 +301,7 @@ def check_run(stream, mode="loop"):
         rows = [(s, d) for s, d in zip(states, away) if low <= s[0] < high]
         if not rows:
             continue
-        seen = [n for s, n in views if low <= s < high]
+        seen = [len(points) for s, _, points in views if low <= s < high]
         tracks = f"{statistics.median(seen):.0f}" if seen else "-"
         print(f"{k * width:5.0f} s | {max(d for _, d in rows):9.2f} | {tracks:>6} | "
               f"{statistics.median(s[4] for s, _ in rows):14.0f} | {max(s[2] for s, _ in rows):.3f}")
@@ -250,8 +311,6 @@ def check_run(stream, mode="loop"):
     if speed > 4:
         problems.append(f"{speed:.1f} m/s is faster than anyone walks; the estimate ran away")
     if mode == "still":
-        if t[-1] - t[0] < 5:
-            problems.append(f"only {t[-1] - t[0]:.1f} s at rest after the start-up; leave it for 15 s or more")
         if max(away) > 0.10:
             problems.append(f"drifted {max(away):.2f} m while at rest (was d455_vio given --still?)")
         return problems
@@ -273,6 +332,7 @@ def main():
     camera.add_argument("stream", nargs="?", type=Path, help="check this .ovss instead of the camera")
     camera.add_argument("--stereo", action="store_true", help="both infrared cameras")
     camera.add_argument("--seconds", type=int, default=10)
+    camera.add_argument("--max-exposure", type=float, metavar="MS", help="cap the exposure, as d455_vio -- --max-exposure does")
     run = sub.add_parser("run", help="an estimator result")
     run.add_argument("results", type=Path, help=".ovvr from d455_vio --results")
     mode = run.add_mutually_exclusive_group()
@@ -289,7 +349,7 @@ def main():
             with args.stream.open("rb") as stream:
                 problems = check_camera(stream)
         else:
-            problems = capture(args.stereo, args.seconds)
+            problems = capture(args.stereo, args.seconds, args.max_exposure)
     except (OSError, EOFError, ValueError, subprocess.CalledProcessError) as error:
         problems = [str(error)]
     except KeyboardInterrupt:
