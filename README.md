@@ -135,7 +135,8 @@ written with the same options.
 a 60°/s turn smears the image by 14 px. `d455_check camera` prints the exposure
 and that smear. Add light first. `-- --max-exposure 8` then caps the exposure at
 8 ms and lets the camera raise its gain instead, so the image gets noisier, or
-too dark if the room is.
+too dark if the room is. Check with `d455_check camera --max-exposure 8`, which
+also prints the brightness.
 
 **Zero-velocity updates.** A camera that does not move gives no parallax, so
 the filter runs on the IMU alone and drifts by metres. `--still` turns on

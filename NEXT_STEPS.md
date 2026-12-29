@@ -6,10 +6,10 @@ been tried on a real D455. The evidence is in
 
 ## 1. First hardware session (started 28 December 2026)
 
-Steps 1 and 2 and a desk run are done
+Steps 1 and 2 and two desk runs are done
 ([results](docs/findings.md#first-native-session-28-december-2026)). The loop is
-*not yet run*: exposure was 32 ms, too long to walk with. Get it under about
-10 ms first, with more light, then with `-- --max-exposure 8` if needed.
+*not yet run*. Walk it in daylight with `-- --max-exposure 8`: indoors at night
+the exposure was 32 ms without the cap, and with it the image was dark (29 of 255).
 
 1. Build: `./scripts/build-macos.sh`. Add `native/bin` to your `PATH`, or write
    it out as below.

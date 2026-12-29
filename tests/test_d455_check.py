@@ -61,7 +61,7 @@ def test_camera_faults(fault, expected):
 def test_long_exposure_is_a_note_not_a_failure(capsys, exposure, smear, warned):
     assert check.check_camera(recording(exposure=exposure, focal=426.8)) == []
     out = capsys.readouterr().out
-    assert smear in out and ("too long for walking" in out) == warned
+    assert "brightness" in out and smear in out and ("too long for walking" in out) == warned
 
 
 def test_truncated_recording():
@@ -69,14 +69,19 @@ def test_truncated_recording():
         check.check_camera(recording(end=False))
 
 
-def result(xyz, *, hz=30, end=True, drop=()):
-    """An OVVR stream of these positions."""
+def result(xyz, *, seen=None, hz=30, end=True, drop=(), noise=0.4):
+    """An OVVR stream of these estimated positions. The images come from the
+    path the camera really took (seen; default: the same one)."""
     out = [b"OVVR" + struct.pack("<I", 1)]
+    rng = np.random.default_rng(1)
+    points = rng.uniform((-2, -2, 1.5), (2, 2, 4), (40, 3))
     for i, p in enumerate(xyz):
         if i in drop:
             continue
         t = 1 + i / hz
-        out.append(b"T" + struct.pack("<dII", t, 0, 1) + struct.pack("<Iff", 7, 1., 2.))
+        view = points - np.asarray((xyz if seen is None else seen)[i]) * (1, 1, 0)
+        uv = 427 * view[:, :2] / view[:, 2:] + rng.normal(0, noise, (40, 2))
+        out.append(b"T" + struct.pack("<dII", t, 0, 40) + b"".join(struct.pack("<Iff", n, *p) for n, p in enumerate(uv)))
         out.append(b"S" + struct.pack("<d4d3d3d3d3d3d3dB", t, 0, 0, 0, 1, *p, *[0.] * 12, .01, .01, .01, 1)
                    + struct.pack("<4d3dd", 0, 0, 0, 1, 0, 0, 0, 0) + struct.pack("<dBII", .004, 1, 20, 5))
     out.append(b"P" + struct.pack("<dI", 1., 1) + bytes(13) + b"M" + struct.pack("<BI", 0, 2) + b"ok")
@@ -99,14 +104,14 @@ def test_good_loop_passes():
 def test_drift_fails_the_return():
     xyz = loop()
     xyz[:, 0] += np.minimum(np.linspace(0, 1.2, len(xyz)), 1.0)  # levels off before the hold
-    assert ["ended" in p for p in check.check_run(result(xyz))] == [True]
+    assert ["ended" in p for p in check.check_run(result(xyz, seen=loop()))] == [True]
     assert check.check_run(result(xyz), "line") == []
 
 
 def test_drift_during_the_hold():
     xyz = loop()
     xyz[-45:, 1] += .2 * np.sin(np.linspace(0, np.pi, 45))  # back in place at the very end
-    assert any("last 2 s" in p for p in check.check_run(result(xyz)))
+    assert any("last 2 s" in p for p in check.check_run(result(xyz, seen=loop())))
 
 
 def test_runaway():
@@ -125,27 +130,58 @@ def test_still():
     rest = np.zeros((600, 3))
     assert check.check_run(result(rest), "still") == []
     assert any("--still" in p for p in check.check_run(result(rest)))
-    rest[:, 0] = np.linspace(0, .5, 600)
-    assert any("at rest" in p for p in check.check_run(result(rest), "still"))
+    drifted = rest.copy()
+    drifted[:, 0] = np.linspace(0, .5, 600)
+    assert any("at rest" in p for p in check.check_run(result(drifted, seen=rest), "still"))
 
 
-def startup():
-    """The estimator starts on the first jolt: 0.7 s nearly still, then 3 s of
-    shaking, then the camera is set down 30 cm away."""
-    still = [(.005 * i / 21, 0, 0) for i in range(21)]
-    shake = [(.3 * i / 90 + .12 * math.sin(i / 2), .08 * math.sin(i / 3), 0) for i in range(90)]
-    return still + shake
+def startup(wait, shake):
+    """The estimator starts on the first jolt; the camera is then held still for
+    `wait` seconds, shaken for `shake` seconds and set down 20 cm away."""
+    n = int(30 * shake)
+    held = [(.002 * math.sin(i / 9), 0, 0) for i in range(int(30 * wait))]
+    return held + [(.2 * i / n + .12 * math.sin(i / 2), .08 * math.sin(i / 3), 0) for i in range(n)]
 
 
-def test_startup_is_not_drift():
-    # First session on a real D455, 28 December 2026: failed with "drifted 0.43 m".
-    rest = [(.3 + .03 * math.exp(-i / 180), 0, 0) for i in range(1000)]
-    assert check.check_run(result(startup() + rest), "still") == []
-    drifting = [(.3 + .02 * i / 30, 0, 0) for i in range(1000)]
-    assert any("at rest" in p for p in check.check_run(result(startup() + drifting), "still"))
-    assert any("leave it" in p for p in check.check_run(result(startup() + rest[:200]), "still"))
+# First session on a real D455, 28 December 2026: both runs held to centimetres,
+# and both were failed for the shake. The second shake ended over 8 s in.
+@pytest.mark.parametrize("wait, shake", [(.7, 3), (5.5, 4), (12, 3)])
+def test_startup_is_not_drift(wait, shake):
+    before = startup(wait, shake)
+    rest = [(.2, 0, 0)] * 500
+    settling = [(.2 + .03 * math.exp(-i / 180), 0, 0) for i in range(500)]
+    assert check.check_run(result(before + settling, seen=before + rest), "still") == []
+    for drift in ([(.2 + .02 * i / 30, 0, 0) for i in range(500)],       # 2 cm/s
+                  [(.2 + .5 * i / 30, 0, 0) for i in range(500)],        # 50 cm/s
+                  [(.2 if i < 300 else .4, 0, 0) for i in range(500)]):  # one jump
+        found = check.check_run(result(before + drift, seen=before + rest), "still")
+        assert any("while at rest" in p for p in found)
 
 
-def test_loop_is_measured_from_the_mark():
-    lap = loop()[60:] + [.6, 0, 0]  # set down on the mark, 60 cm from where it was shaken
-    assert check.check_run(result([*startup(), *lap])) == []
+def test_picking_it_up_at_the_end_is_not_drift():
+    path = startup(1, 2) + [(.2, 0, 0)] * 400 + [(.2 + .02 * i, 0, 0) for i in range(60)]
+    assert check.check_run(result(path), "still") == []
+
+
+def test_still_needs_a_rest():
+    assert any("only" in p for p in check.check_run(result(startup(1, 3) + [(.2, 0, 0)] * 100), "still"))
+
+
+@pytest.mark.parametrize("wait, shake", [(.7, 3), (5.5, 4)])
+def test_loop_is_measured_from_the_mark(wait, shake):
+    lap = loop()[60:] + [.6, 0, 0]  # set down on the mark, 60 cm from where it was first held
+    path = np.array([*startup(wait, shake), *lap])
+    assert check.check_run(result(path)) == []
+    path[-90:, 1] += .6
+    assert any("ended" in p for p in check.check_run(result(path)))
+
+
+def test_short_loop_does_not_start_at_its_end():
+    lap = loop(radius=.4)[60:]
+    assert check.check_run(result([*startup(1, 2), *(lap + [.2, 0, 0])])) == []
+
+
+def test_without_a_rest_it_says_so(capsys):
+    lap = loop()[90:]  # already walking
+    check.check_run(result(lap))
+    assert "never seen at rest" in capsys.readouterr().out
