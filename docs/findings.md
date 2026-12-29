@@ -43,6 +43,27 @@ Known faults in that setup:
 A fourth possibility: a camera held still without zero-velocity updates drifts
 like this even when nothing is wrong (below). The next recording can tell.
 
+## First native session (28 December 2026)
+
+The macOS build on a real D455 (firmware 5.17.0.10), indoors at night.
+
+- **Camera at rest: pass.** IMU 199.8 Hz, longest gap 5 ms; IR-left 30.0 Hz,
+  longest gap 34 ms; both clocks `Global Time`; acceleration 9.862 m/s².
+- **Desk run (`--still`): the estimator starts and holds.** 1,204 poses from
+  1,289 frames, about 119 features, and no movement in the last 2 s. Counted
+  from 8 s after the start, with the camera set down, it moved at most 4.9 cm
+  over 32 s, and it was still settling: 2.6 cm from 12 s, 0.9 cm from 20 s,
+  0.2 cm from 30 s.
+  `d455_check` failed the run for "0.43 m of drift". It was counting the shake
+  and the set-down: the estimator starts on the first jolt, and the checker took
+  a quiet half second right after that for the end of the start-up. It now uses
+  the last still spell in the first 8 s.
+- **Exposure was 32 ms in every frame after the first 2 s**, nearly the whole
+  frame time. At this focal length a 60°/s turn smears that by 14 px. A resting
+  camera does not show the problem; a walk would.
+
+`--max-exposure` was added because of this. It is *not yet run* on a camera.
+
 ## Starting up
 
 | Same 20 m walk, camera pitched 7° | Tilt gate 5° (fork default) | Tilt gate 180° (`patches/0002`) |

@@ -82,6 +82,7 @@ int main(int argc, char **argv) {
   size_t preview_every = 10;
   bool want_imu = true, want_video = true, raw_stamps = false;
   int seconds = 0;  // 0: until Ctrl-C
+  double max_exposure_ms = 0; // 0: no cap, auto-exposure may use the whole frame time
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--ir")
@@ -107,6 +108,13 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "d455_ovss_producer: --seconds wants a positive number\n");
         return 2;
       }
+    } else if (a == "--max-exposure" && i + 1 < argc) {
+      char *end = nullptr;
+      max_exposure_ms = std::strtod(argv[++i], &end);
+      if (*end || !(max_exposure_ms >= 0.1 && max_exposure_ms <= 33)) {
+        std::fprintf(stderr, "d455_ovss_producer: --max-exposure wants milliseconds, 0.1 to 33\n");
+        return 2;
+      }
     } else if (a == "--raw-timestamps")
       raw_stamps = true;
     else if (a == "--width" && i + 1 < argc)
@@ -124,7 +132,7 @@ int main(int argc, char **argv) {
                    "d455_ovss_producer [--ir | --stereo] [--emitter] [--no-imu] [--imu-frame optical|frd]\n"
                    "                   [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
-                   "                   [--raw-timestamps] [--imu-only] [--seconds N]\n"
+                   "                   [--raw-timestamps] [--imu-only] [--seconds N] [--max-exposure MS]\n"
                    "\n"
                    "  --ir             IR-left (cam0) instead of color\n"
                    "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
@@ -136,6 +144,8 @@ int main(int argc, char **argv) {
                    "                   IMU frame from the device's calibration, then exit\n"
                    "  --imu-only       no camera: a long still capture for ovss-imu-cal\n"
                    "  --seconds N      stop by itself after N seconds\n"
+                   "  --max-exposure MS  longest exposure auto-exposure may use (IR only); it raises\n"
+                   "                   the gain instead. Less motion blur, a noisier or darker image\n"
                    "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
                    "                   moving them to mid-exposure (for comparison)\n");
       return 0;
@@ -150,6 +160,11 @@ int main(int argc, char **argv) {
   }
   if (!calib_path.empty() && !want_imu) {
     std::fprintf(stderr, "d455_ovss_producer: --write-calib needs the IMU (drop --no-imu)\n");
+    return 2;
+  }
+
+  if (max_exposure_ms > 0 && !(use_ir && want_video)) {
+    std::fprintf(stderr, "d455_ovss_producer: --max-exposure needs --ir or --stereo\n");
     return 2;
   }
 
@@ -336,6 +351,8 @@ int main(int argc, char **argv) {
 
   // --- 4. Open sensors with their own callbacks -------------------------
   d455::ImuMerger merger; // guarded by out_mu
+  std::atomic<float> last_exposure_ms{0};
+  std::atomic<int> last_gain{-1}; // -1: the camera does not report it
   double exposure_shift = 0; // s, last known; guarded by out_mu
   bool shift_known = false, shift_warned = false;
   std::atomic<size_t> n_frames{0}, n_imu{0}, n_accel{0};
@@ -435,6 +452,11 @@ int main(int argc, char **argv) {
       if (us > 0)
         frame.exposure_s = static_cast<float>(us * 1e-6);
     }
+    if (cam == 0) {
+      last_exposure_ms.store(frame.exposure_s * 1e3f);
+      if (vf.supports_frame_metadata(RS2_FRAME_METADATA_GAIN_LEVEL))
+        last_gain.store(static_cast<int>(vf.get_frame_metadata(RS2_FRAME_METADATA_GAIN_LEVEL)));
+    }
     double shift = 0;
     const bool have_shift =
         !raw_stamps && vf.supports_frame_metadata(RS2_FRAME_METADATA_SENSOR_TIMESTAMP) &&
@@ -524,6 +546,33 @@ int main(int argc, char **argv) {
     }
   }
 
+  // Auto-exposure on, and its limit set for this run. Both live in the camera
+  // until it is unplugged, so an earlier run or a viewer may have changed them.
+  // The limit is only accepted before the sensor is opened.
+  if (want_video && use_ir) {
+    try {
+      if (video_sensor.supports(RS2_OPTION_ENABLE_AUTO_EXPOSURE))
+        video_sensor.set_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE, 1.f);
+      if (max_exposure_ms > 0) {
+        video_sensor.set_option(RS2_OPTION_AUTO_EXPOSURE_LIMIT, static_cast<float>(std::round(max_exposure_ms * 1000)));
+        std::fprintf(stderr, "d455_ovss_producer: exposure capped at %.1f ms\n",
+                     video_sensor.get_option(RS2_OPTION_AUTO_EXPOSURE_LIMIT) * 1e-3);
+      } else if (video_sensor.supports(RS2_OPTION_AUTO_EXPOSURE_LIMIT_TOGGLE)) {
+        video_sensor.set_option(RS2_OPTION_AUTO_EXPOSURE_LIMIT_TOGGLE, 0.f);
+      }
+    } catch (const rs2::error &e) {
+      std::fprintf(stderr, "d455_ovss_producer: %s: %s\n",
+                   max_exposure_ms > 0 ? "cannot cap the exposure" : "warning: cannot reset auto-exposure", e.what());
+      if (max_exposure_ms > 0) {
+        if (want_imu) {
+          motion_sensor.stop();
+          motion_sensor.close();
+        }
+        return 6;
+      }
+    }
+  }
+
   if (want_video) try {
     video_sensor.open(std::vector<rs2::stream_profile>(video_profiles.begin(), video_profiles.end()));
     video_sensor.start(on_video);
@@ -555,6 +604,10 @@ int main(int argc, char **argv) {
       else
         std::fprintf(stderr, "d455_ovss_producer: frames=%zu imu=%zu accel=%zu\n", n_frames.load(), n_imu.load(),
                      n_accel.load());
+      if (want_video && last_exposure_ms.load() > 0) {
+        const std::string gain = last_gain.load() >= 0 ? ", gain " + std::to_string(last_gain.load()) : "";
+        std::fprintf(stderr, "d455_ovss_producer: exposure %.1f ms%s\n", last_exposure_ms.load(), gain.c_str());
+      }
       last_stat = now;
     }
   }
