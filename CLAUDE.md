@@ -13,15 +13,13 @@ OpenVINS running live on a RealSense D455 on an Apple Silicon Mac, natively. Sta
   [mavlink-wasm-demo](https://github.com/parall3led/mavlink-wasm-demo). A format change has to work in all three.
 
 ## Checks
-Needs Python 3.11+ with `numpy pytest rosbags opencv-python-headless matplotlib`, and CMake.
-
 ```bash
-bash scripts/ci-stage.sh /tmp/open_vins                     # fetches the pinned upstream, applies the overlay twice
-UPSTREAM_DIR=/tmp/open_vins python -m pytest -q tests       # stream format, calibration export, session checker
-cmake -S supervisor -B /tmp/supervisor && cmake --build /tmp/supervisor && ctest --test-dir /tmp/supervisor
+./scripts/check.sh           # all of them; on a Mac that includes the build users run
+./scripts/check.sh --live    # Mac only: also whole runs through sudo, with a stand-in for the camera
 ```
 
-On the Mac, also run `./scripts/build-macos.sh`. It is the build users run, and nothing on Linux covers it.
+Needs Python 3.11+ and CMake. On Linux it says what it left out, and nothing there covers the Mac build.
+The launcher runs under macOS's bash 3.2 and BSD tools: no `mapfile`, `${x,,}`, `declare -A` or GNU-only flags.
 
 ## What counts as done
 - A simulated or replayed stream is not a camera. Say "works on a D455" only after a recording from a real one.
