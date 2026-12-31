@@ -21,7 +21,8 @@ sys.dont_write_bytecode = True
 loader.exec_module(check)
 
 
-def recording(*, camera_offset=0, skip=(), gravity=9.81, spin=0.0, shake=0.0, frozen=(), end=True, cams=2, exposure=0.01, focal=4.):
+def recording(*, camera_offset=0, skip=(), gravity=9.81, spin=0.0, shake=0.0, frozen=(), end=True, cams=2,
+              exposure=0.01, focal=4., levels=256):
     data = io.BytesIO()
     writer = SensorStreamWriter(data)
     for cam in range(cams):
@@ -31,7 +32,7 @@ def recording(*, camera_offset=0, skip=(), gravity=9.81, spin=0.0, shake=0.0, fr
             writer.imu(1 + tick / 600, (spin, 0., 0.), (shake * math.sin(tick), 0., gravity))
         if tick % 20 == 0:
             for cam in range(cams):
-                pixels = np.full((2, 4), 0 if cam in frozen else tick // 20, dtype=np.uint8)
+                pixels = np.full((2, 4), 0 if cam in frozen else tick // 20 % levels, dtype=np.uint8)
                 writer.frame(cam, 1 + tick / 600 + camera_offset, exposure, pixels)
     if end:
         writer.end()
@@ -57,11 +58,13 @@ def test_camera_faults(fault, expected):
     assert any(expected in p for p in check.check_camera(recording(**fault)))
 
 
-@pytest.mark.parametrize("exposure, smear, warned", [(0.032, "14 px", True), (0.008, "4 px", False)])
-def test_long_exposure_is_a_note_not_a_failure(capsys, exposure, smear, warned):
-    assert check.check_camera(recording(exposure=exposure, focal=426.8)) == []
+@pytest.mark.parametrize("exposure, smear, levels, note", [
+    (0.032, "14 px", 256, "a dim room"), (0.008, "4 px", 256, None), (0.008, "4 px", 50, "lift the cap")])
+def test_poor_light_is_a_note_not_a_failure(capsys, exposure, smear, levels, note):
+    assert check.check_camera(recording(exposure=exposure, focal=426.8, levels=levels)) == []
     out = capsys.readouterr().out
-    assert "brightness" in out and smear in out and ("too long for walking" in out) == warned
+    assert "brightness" in out and smear in out
+    assert ("note:" in out) == bool(note) and (note or "") in out
 
 
 def test_truncated_recording():
@@ -185,3 +188,26 @@ def test_without_a_rest_it_says_so(capsys):
     lap = loop()[90:]  # already walking
     check.check_run(result(lap))
     assert "never seen at rest" in capsys.readouterr().out
+
+
+def walk(*stops, rest=60, speed=1.0):
+    """Straight legs between these stops, at rest on each."""
+    path = [np.repeat([stops[0]], rest, axis=0)]
+    for a, b in zip(np.array(stops, float), np.array(stops[1:], float)):
+        n = int(30 * np.linalg.norm(b - a) / speed)
+        path += [a + (b - a) * np.linspace(0, 1, n)[:, None], np.repeat([b], rest, axis=0)]
+    return np.concatenate(path)
+
+
+@pytest.mark.parametrize("scale, verdict", [(1, None), (1.03, None), (1.08, "too long"), (.9, "too short")])
+def test_distance_against_the_tape(capsys, scale, verdict):
+    line = walk((0, 0, 0), (6, 0, 0))
+    around = walk((0, 0, 0), (0, 4, 0), (6, 4, 0), (6, 0, 0), (0, 0, 0))  # stops at every corner
+    for path, mode, taped in ((line, "line", 6), (around, "loop", math.hypot(6, 4))):
+        found = check.check_run(result(path * scale, seen=path), mode, taped)
+        assert [verdict in p for p in found] == ([True] if verdict else []), found
+        assert "taped" in capsys.readouterr().out
+
+
+def test_a_loop_without_a_stop_has_no_distance():
+    assert any("second mark" in p for p in check.check_run(result(loop()), "loop", 6))

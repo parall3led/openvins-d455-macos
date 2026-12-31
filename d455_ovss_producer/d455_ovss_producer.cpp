@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
                    "  --imu-only       no camera: a long still capture for ovss-imu-cal\n"
                    "  --seconds N      stop by itself after N seconds\n"
                    "  --max-exposure MS  longest exposure auto-exposure may use (IR only); it raises\n"
-                   "                   the gain instead. Less motion blur, a noisier or darker image\n"
+                   "                   the gain instead. Less blur, but noisier, and dark in a dim room\n"
                    "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
                    "                   moving them to mid-exposure (for comparison)\n");
       return 0;
@@ -597,17 +597,18 @@ int main(int argc, char **argv) {
     auto now = std::chrono::steady_clock::now();
     if (seconds > 0 && now - started >= std::chrono::seconds(seconds))
       break;
-    if (std::chrono::duration_cast<std::chrono::seconds>(now - last_stat).count() >= 2) {
+    if (std::chrono::duration_cast<std::chrono::seconds>(now - last_stat).count() >= 5) {
+      // One line, so that it does not bury what d455_vio says beside it.
+      char split[64] = "", light[64] = "";
       if (n_cams > 1)
-        std::fprintf(stderr, "d455_ovss_producer: frames=%zu (left %zu, right %zu) imu=%zu accel=%zu\n",
-                     n_frames.load(), n_cam_frames[0].load(), n_cam_frames[1].load(), n_imu.load(), n_accel.load());
-      else
-        std::fprintf(stderr, "d455_ovss_producer: frames=%zu imu=%zu accel=%zu\n", n_frames.load(), n_imu.load(),
-                     n_accel.load());
+        std::snprintf(split, sizeof split, " (left %zu, right %zu)", n_cam_frames[0].load(), n_cam_frames[1].load());
       if (want_video && last_exposure_ms.load() > 0) {
-        const std::string gain = last_gain.load() >= 0 ? ", gain " + std::to_string(last_gain.load()) : "";
-        std::fprintf(stderr, "d455_ovss_producer: exposure %.1f ms%s\n", last_exposure_ms.load(), gain.c_str());
+        const int n = std::snprintf(light, sizeof light, " exposure=%.1f ms", last_exposure_ms.load());
+        if (last_gain.load() >= 0)
+          std::snprintf(light + n, sizeof light - n, " gain=%d", last_gain.load());
       }
+      std::fprintf(stderr, "d455_ovss_producer: frames=%zu%s imu=%zu accel=%zu%s\n", n_frames.load(), split, n_imu.load(),
+                   n_accel.load(), light);
       last_stat = now;
     }
   }
