@@ -24,10 +24,11 @@ sudo native/bin/d455_vio          # D455 on USB 3; Ctrl-C to stop
 | Path | What |
 | --- | --- |
 | `d455_ovss_producer/` | **Custom C++ producer** that opens the D455 at the *per-sensor* API (not the pipeline) so IMU stays at its native 200 Hz while video streams independently, then writes an OVSS v1 stream to stdout for `ov_msckf_replay`. Frames are stamped at mid-exposure and each gyro sample gets the accelerometer interpolated at its own time (`timing.h`); frame-index snapshot via `fetch_add` avoids a TOCTOU on the preview cadence. |
-| `d455_ovss_producer/d455_vio` | **Launcher.** Streams IR-left (or `--stereo` for both IR cameras), writes this device's own camera/IMU calibration into a per-run copy of the OpenVINS config, and keeps both the TUM trajectory and the estimator's result stream. `--record` / `--replay` re-run the same capture with different settings; `--calib` swaps in another calibration; `--still` is for a camera that will not move. |
+| `d455_ovss_producer/d455_vio` | **Launcher.** Streams IR-left (or `--stereo` for both IR cameras), writes this device's own camera/IMU calibration into a per-run copy of the OpenVINS config, and keeps both the TUM trajectory and the estimator's result stream. `--loop`, `--line` and `--still` check the run when it ends; `--record` / `--replay` re-run the same capture with different settings; `--calib` swaps in another calibration. |
 | `d455_ovss_producer/kalibr_chain.h`, `device_calib.h` | Kalibr `camchain-imucam` export from librealsense's intrinsics and extrinsics graph (`d455_ovss_producer --write-calib`), plus the IMU-axis relabeling (`--imu-frame frd`) |
 | `scripts/build-macos.sh` | Native build with Homebrew into `native/`. `--studio` adds zstudio, the live viewer, and its own camera bridge |
 | `d455_ovss_producer/d455_check` | Checks the camera at rest before a run, and the trajectory after one |
+| `scripts/check.sh` | Every check, on your own machine |
 | `scripts/upstream.sh`, `apply.sh` | The pinned OpenVINS revision, and the script that stages it with this repo's patch and producer |
 | `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerances including the static-init gate an upright D455 needs, GPU flag) |
 | `docker/Dockerfile` | The same pipeline for a **Linux** host, with a non-root runtime user |
@@ -73,28 +74,33 @@ cd ../open_vins && docker build -t openvins-d455 .
 docker run --rm -it --privileged -v /dev:/dev -v /tmp:/tmp openvins-d455 d455_vio
 ```
 
-### Producer tests
+### Checks
 
-Configure `d455_ovss_producer/` with
-`-DOV_CORE_INCLUDE=$PWD/native/open_vins/ov_core/src -DD455_BUILD_TESTS=ON` and run `ctest --test-dir build` to check the
-calibration export (against a librealsense software device) and the sample
-timing. No camera needed.
+```bash
+./scripts/check.sh           # everything that needs no camera
+./scripts/check.sh --live    # also whole runs through sudo, with a recorded stream as the camera
+```
+
+On a Mac this includes the native build and the calibration export against a
+librealsense software device. On Linux it runs the rest and says what it left out.
 
 ## Run
 
 ```bash
 sudo native/bin/d455_check camera                      # first: 10 s with the camera at rest
 sudo native/bin/d455_vio                               # IR-left, Ctrl-C to stop
-sudo native/bin/d455_vio --stereo --record walk.ovss   # both IR cameras, keep the capture
+sudo native/bin/d455_vio --loop --record loop20_a.ovss # a loop back to its mark: keep it, and check it
+sudo native/bin/d455_vio --line --length 10 --record line10_a.ovss   # 10 m of tape: check the distance
+sudo native/bin/d455_vio --still                       # tripod: the camera will not move
+sudo native/bin/d455_vio --stereo --record walk.ovss   # both IR cameras
 native/bin/d455_vio --replay walk.ovss --set num_pts=300   # re-run it with one change
 native/bin/d455_vio --replay walk.ovss --imu-chain mine.yaml   # with your unit's IMU noise
-sudo native/bin/d455_vio --record walk.ovss -- --max-exposure 8   # dim room: cap motion blur
-sudo native/bin/d455_vio --still                       # tripod: the camera will not move
 sudo native/bin/d455_ovss_producer --imu-only --seconds 10800 > still.ovss   # 3 h of IMU for ovss-imu-cal
 ```
 
-**Start every run the same way:** hold still 3 s, shake firmly for 1–2 s, set
-the camera back, wait 1 s, then move. The estimator starts on an accelerometer
+**Start every run the same way:** hold still 3 s, then shake firmly until it says
+`TRACKING STARTED`. Set the camera on its mark, wait 2 s, then move. The
+estimator starts on an accelerometer
 jolt (spread above `init_imu_thresh`, 1.5 m/s²) that follows a still spell.
 Without the shake it starts late, once your steps are bumpy enough, or not at
 all. If it never starts, `d455_vio` says so, gives the likely reason and exits
@@ -121,22 +127,29 @@ Each run:
   `patches/0002`). The fork's 5° default is too tight for a hand or a cradle
   even in FRD axes: at 7° the estimator started late on a wrong gravity
   direction and ended 1.2 m off, against 2.5 cm with the gate open;
-- writes the trajectory to `/tmp/d455_traj.tum` and the estimator's result
-  stream (states, feature tracks, warnings, the end-of-run summary) to
-  `/tmp/d455_results.ovvr`, readable with `zstudio.stream.read_results`. The
-  estimator's log is kept beside it as `d455_results.ovvr.log`.
+- writes the trajectory (`.tum`), the estimator's result stream (`.ovvr`:
+  states, feature tracks, warnings, the end-of-run summary, readable with
+  `zstudio.stream.read_results`) and its log (`.ovvr.log`). They go beside the
+  recording under its name, or to `/tmp/d455_traj.tum` and
+  `/tmp/d455_results.ovvr` without one;
+- shows when tracking starts, how it is doing every 5 s, and any error. The rest
+  of the estimator's log is in the file, or on screen with `--verbose`;
+- keeps recording if the estimator fails (exit status 4), so the walk can be
+  replayed, and never writes over an earlier recording.
 
 The TUM trajectory can be plotted with `evo_traj` or `ov_eval`. The producer
 and replay binary still compose by hand (`d455_ovss_producer --ir
 --imu-frame frd | ov_msckf_replay …`) as long as the config's chain was
 written with the same options.
 
-**Exposure.** In a dim room auto-exposure uses the whole frame time, and at 32 ms
-a 60°/s turn smears the image by 14 px. `d455_check camera` prints the exposure
-and that smear. Add light first. `-- --max-exposure 8` then caps the exposure at
-8 ms and lets the camera raise its gain instead, so the image gets noisier, or
-too dark if the room is. Check with `d455_check camera --max-exposure 8`, which
-also prints the brightness.
+**Exposure.** Leave it to the camera, and add light. In a dim room auto-exposure
+uses the whole frame time: at 32 ms a 60°/s turn smears the image by 14 px. That
+looks bad, but capping it is worse. The camera has no gain left to make up for
+the lost light, and in simulation a dark, noisy image at 8 ms cost two to four
+times the accuracy that the blur did ([findings](docs/findings.md#exposure-in-a-dim-room)).
+`d455_check camera` prints the exposure, the smear and the brightness, and says
+when it is too dark. `--max-exposure MS` is for good light and fast motion, as
+long as the brightness stays above about 60 of 255.
 
 **Zero-velocity updates.** A camera that does not move gives no parallax, so
 the filter runs on the IMU alone and drifts by metres. `--still` turns on
@@ -153,7 +166,12 @@ runs: it freezes the state while a walk is starting and costs scale.
   starting mark and is held still there for 3 s. It fails when the estimate
   ends more than 2% of the path (at least 15 cm) from its start, creeps during
   the hold, runs away, or was interrupted. Use `--line` for a run that ends
-  elsewhere and `--still` for a tripod run.
+  elsewhere and `--still` for a tripod run. `d455_vio` runs it for you when given
+  `--loop`, `--line` or `--still`.
+- `--length M` adds the distance to a second mark, against a tape. A closed loop
+  can still be several percent too large, so do this at least once. A line ends
+  on that mark; on a loop, set the camera down on it for 2 s on the way round.
+  Over 5% off is a failure.
 
 It catches a bad session on the spot. It does not measure accuracy; that takes
 the scoring below.
@@ -162,7 +180,7 @@ the scoring below.
 stream:
 
 ```bash
-sudo native/bin/d455_vio --record loop20_a.ovss --results loop20_a.ovvr --tum loop20_a.tum
+sudo native/bin/d455_vio --loop --record loop20_a.ovss      # also writes loop20_a.ovvr and .tum
 ```
 
 [Trajectory Lab](https://parall3led.github.io/mavlink-wasm-demo/trajectory-lab/)
@@ -173,17 +191,17 @@ scores a whole session of loops, lines and stationary runs with
 
 ## Current status
 
-The native build and the sudo run are tested on GitHub's Apple Silicon Macs,
-with a recorded stream standing in for the camera. The one live trial so far,
-on an older setup, drifted by over 100 m. Its known faults are fixed here:
-another unit's color calibration used for the IR camera, the IR projector left
-on, and start-of-readout frame stamps.
+**It tracks on a real D455 at rest; a walk is still to come.** On 28 December
+2026 the native build ran on a MacBook Pro with a D455: rates, clocks and
+gravity were right, and two desk runs moved 7 cm and 1 cm at most after the
+camera was set down. An earlier live trial, on an older setup, drifted by over
+100 m. Its known faults are fixed here: another unit's color calibration used for
+the IR camera, the IR projector left on, and start-of-readout frame stamps.
 
-**None of these fixes has run on a real D455 yet.** On synthetic D455
-recordings with known ground truth, it closes a 20 m loop to
+On synthetic D455 recordings with known ground truth, it closes a 20 m loop to
 about 0.3% of its length. That is a best case; see
 [`docs/findings.md`](docs/findings.md) for the numbers and their limits, and
-[`NEXT_STEPS.md`](NEXT_STEPS.md) for the first hardware session.
+[`NEXT_STEPS.md`](NEXT_STEPS.md) for what comes next.
 
 ## License
 

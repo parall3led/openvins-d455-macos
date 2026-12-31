@@ -18,15 +18,25 @@
 #   --imu-chain FILE  kalibr_imu_chain.yaml to use, e.g. your unit's noise from
 #                   ovss-imu-cal --for filter --chain ... (default: the base
 #                   config's, measured on somebody else's D455 and inflated)
-#   --record FILE   also save the live sensor stream (and FILE.kalibr.yaml)
+#   --loop          the walk ends on its starting mark: check that it closes, and
+#                   say PASS or what is wrong (d455_check run)
+#   --line          the walk ends on a second mark: check the run
+#   --length M      with either: the taped distance in metres to the second mark.
+#                   A line ends there; a loop stops there on the way, set down 2 s.
+#   --max-exposure MS  cap the exposure against motion blur. For good light only:
+#                   in a dim room it does more harm than the blur (README, Exposure)
+#   --record FILE   also save the live sensor stream (and FILE.kalibr.yaml). The
+#                   trajectory and results then go beside it: FILE without
+#                   .ovss, plus .tum and .ovvr. Never replaces a recording.
 #   --replay FILE   run on a recorded stream instead of the camera; uses
 #                   FILE.kalibr.yaml unless --calib is given
 #   --tum FILE      trajectory output        (default: $TMPDIR/d455_traj.tum)
 #   --results FILE  OpenVINS result stream   (default: $TMPDIR/d455_results.ovvr)
 #                   its log goes to FILE.log
+#   --verbose       show the estimator's whole log, not just what matters
 #   --still         the camera will not move after the start (tripod, bench rest):
 #                   turns on zero-velocity updates. Leave it off for moving runs,
-#                   where they cost accuracy.
+#                   where they cost accuracy. Checks the drift at the end.
 #   --set KEY=VAL   override one estimator_config.yaml key (repeatable)
 #   --keep-config   keep the generated config directory and print its path
 #
@@ -38,8 +48,10 @@
 #
 # Start every run the same way: hold still 3 s, shake firmly for 1-2 s, set the
 # camera back, wait 1 s, then move. The estimator starts on a jolt that follows
-# a still spell; without one it starts late or never. Exit status 3 means it
-# never started.
+# a still spell; without one it starts late or never.
+#
+# Exit status: 0 done, 1 the check failed, 2 bad usage, 3 the estimator never
+# started, 4 it failed on the way (a recording is still complete: --replay it).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -57,8 +69,8 @@ fi
 # it read from the camera. The sensor stream is then on stdin.
 piped_chain=${D455_VIO_PIPED_CHAIN:-}
 tmp=${TMPDIR:-/tmp}
-stereo=0 still=0 calib= imu_chain= record= replay= keep=0
-tum="$tmp/d455_traj.tum" results="$tmp/d455_results.ovvr"
+stereo=0 still=0 calib= imu_chain= record= replay= keep=0 verbose=0 mode= length= max_exposure=
+tum= results=
 overrides=() extra=()
 
 die() { echo "d455_vio: $*" >&2; exit 2; }
@@ -75,6 +87,10 @@ while (($#)); do
     --results) need "$@"; results=$2; shift ;;
     --set) need "$@"; [[ $2 == *=* ]] || die "--set wants KEY=VALUE"; overrides+=("$2"); shift ;;
     --still) still=1 ;;
+    --loop|--line) [[ -z $mode || $mode == "$1" ]] || die "--loop and --line are exclusive"; mode=$1 ;;
+    --length) need "$@"; length=$2; shift ;;
+    --max-exposure) need "$@"; max_exposure=$2; shift ;;
+    --verbose) verbose=1 ;;
     --keep-config) keep=1 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
     --) shift; extra=("$@"); break ;;
@@ -84,6 +100,32 @@ while (($#)); do
 done
 
 [[ -z $replay || -z $record ]] || die "--record and --replay are exclusive"
+if ((still)); then
+  [[ -z $mode ]] || die "--still is for a camera that does not move; leave out $mode"
+  mode=--still
+fi
+if [[ -n $length ]]; then
+  [[ $mode == --loop || $mode == --line ]] || die "--length goes with --loop or --line"
+  [[ $length =~ ^[0-9]*\.?[0-9]+$ && $length =~ [1-9] ]] || die "--length wants metres, got '$length'"
+fi
+if [[ -n $max_exposure ]]; then
+  [[ -z $replay ]] || die "--max-exposure is for the camera, not a replay"
+  extra+=(--max-exposure "$max_exposure")
+fi
+checker=$(tool d455_check)
+if ! command -v python3 >/dev/null || ! command -v "$checker" >/dev/null; then
+  [[ -z $mode || $mode == --still ]] || die "$mode needs python3 and d455_check"
+  mode=
+fi
+# A walk cannot be taken again by accident: do not write over one.
+if [[ -n $record ]]; then
+  [[ ! -s $record ]] || die "$record already exists; use another name, or delete it first"
+  [[ -d $(dirname "$record") ]] || die "no such folder: $(dirname "$record")"
+fi
+beside="$tmp/d455_results" beside_tum="$tmp/d455_traj"
+if [[ -n $record ]]; then beside="${record%.ovss}" beside_tum="${record%.ovss}"; fi
+[[ -n $results ]] || results="$beside.ovvr"
+[[ -n $tum ]] || tum="$beside_tum.tum"
 [[ -f $base/estimator_config.yaml ]] || die "no estimator_config.yaml in $base (set OPENVINS_CONFIG)"
 if [[ -n $replay ]]; then
   [[ -f $replay ]] || die "no such stream: $replay"
@@ -172,30 +214,80 @@ if ((keep)); then echo "d455_vio: config in $cfg" >&2; fi
 # A result from an earlier run must not pass for this one's.
 log="$results.log"
 rm -f "$tum" "$results" "$log"
-# Results go to the file, the log to both the terminal and its own file.
-estimate() { { "$replay_bin" "$estimator" --tum "$tum" 2>&1 >&3 | tee -i "$log" >&2; } 3>"$results"; }
+say() { echo "d455_vio: $*" >&2; }
 
+# The estimator logs several lines a frame. Show when it starts, how it is doing
+# every 5 s, and its errors; the rest is in the log file.
+progress() {
+  local line walked=0.00 frames=0 waiting=0
+  if ((verbose)); then cat >&2; return; fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    case $line in
+      *'successful initialization'*)
+        if [[ -n $replay ]]; then say "tracking started"
+        elif ((still)); then say "TRACKING STARTED. Set it down and leave it."
+        else say "TRACKING STARTED. Set it on the mark, wait 2 s, then walk."
+        fi
+        if [[ -z $replay && -t 2 ]]; then printf '\a' >&2; fi ;;
+      *'[init]: disparity'*)
+        if ((++waiting % 300 == 0)) && [[ -z $replay ]]; then
+          say "not started after $((waiting / 30)) s: hold still 3 s, then shake it firmly"
+        fi ;;
+      *'| dist = '*) walked=${line##*dist = }; walked=${walked%% *}; frames=$((frames + 1)) ;;
+      *'[ZUPT]: accepted'*) frames=$((frames + 1)) ;;
+      *'[ZUPT'*|*'[init'*) continue ;;
+      *$'\033[31m'*|*'[replay] '*) printf '%s\n' "$line" >&2; continue ;;
+      *) continue ;;
+    esac
+    if ((frames > 0 && frames % 150 == 0)); then say "tracking for $((frames / 30)) s, $walked m travelled"; fi
+  done
+}
+
+# Results go to the file, the log to its own file and, in short, the terminal.
+estimate() {
+  local status=0
+  { { "$replay_bin" "$estimator" --tum "$tum" 2>&1 >&3 | tee -i "$log" | progress; } 3>"$results"; } || status=$?
+  if ((status)); then
+    say "the estimator failed (status $status). Its last lines, from $log:"
+    tail -n 3 "$log" | sed 's/^/  /' >&2
+    if [[ -n $record ]]; then say "still recording: finish the walk, press Ctrl-C, then --replay $record"; fi
+  fi
+  return "$status"
+}
+
+failed=0
 if [[ -n $replay ]]; then
-  echo "d455_vio: replaying $replay with $ncam camera(s)" >&2
-  estimate <"$replay"
+  say "replaying $replay with $ncam camera(s)"
+  estimate <"$replay" || failed=$?
 else
-  echo "d455_vio: streaming $ncam camera(s); Ctrl-C to stop" >&2
-  echo "d455_vio: hold still 3 s, shake firmly 1-2 s, set it back, wait 1 s, then move" >&2
+  say "streaming $ncam camera(s); Ctrl-C to stop"
   if [[ -n $record ]]; then
     cp "$chain" "$record.kalibr.yaml"
-    sink=(tee -i "$record")
-  else
-    sink=(cat)
+    free=$(df -Pk "$(dirname "$record")" | awk 'NR == 2 { print int($4 / 1024 / 12.3 / 60) }')  # 12.3 MB/s a camera
+    if ((free / ncam < 5)); then say "warning: room for only $((free / ncam)) min of recording on this disk"; fi
   fi
+  say "hold still 3 s, then shake it firmly until tracking starts"
+  # The recording outlives the estimator: tee ignores the broken pipe.
+  sink() {
+    if [[ -n $record ]]; then (trap '' PIPE; exec tee -i "$record" 2>"$cfg/tee.err"); else cat; fi
+  }
   # Only the producer reacts to Ctrl-C; it ends the stream so the estimator
   # drains its queue and writes a complete trajectory and result stream.
   trap ':' INT
   if [[ -n $piped_chain ]]; then
-    (trap '' INT; "${sink[@]}" | estimate)
+    (trap '' INT; sink | estimate; exit "${PIPESTATUS[1]}") || failed=$?
   else
-    "${camera[@]}" | (trap '' INT; "${sink[@]}" | estimate)
+    "${camera[@]}" | (trap '' INT; sink | estimate; exit "${PIPESTATUS[1]}") || {
+      ends=("${PIPESTATUS[@]}")
+      failed=${ends[1]}
+      ((ends[0] == 0)) || say "the camera program failed with status ${ends[0]}"
+    }
+  fi
+  if [[ -n $record ]] && grep -v 'Broken pipe' "$cfg/tee.err" >/dev/null; then
+    say "the recording is NOT complete: $(grep -v 'Broken pipe' "$cfg/tee.err" | head -n 1)"
   fi
 fi
+((failed == 0)) || exit 4
 
 poses=$(grep -vc '^#' "$tum" 2>/dev/null || true)
 if ((${poses:-0} == 0)); then
@@ -211,4 +303,10 @@ if ((${poses:-0} == 0)); then
   echo "  Estimator log: $log" >&2
   exit 3
 fi
-echo "d455_vio: $poses poses in $tum; estimator results in $results" >&2
+say "$poses poses in $tum; estimator results in $results"
+if [[ -n $mode ]]; then
+  options=()
+  if [[ $mode != --loop ]]; then options+=("$mode"); fi
+  if [[ -n $length ]]; then options+=(--length "$length"); fi
+  python3 "$(command -v "$checker")" run "$results" ${options[@]+"${options[@]}"} || exit 1
+fi

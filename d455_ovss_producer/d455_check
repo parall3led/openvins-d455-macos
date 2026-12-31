@@ -9,6 +9,9 @@
   d455_check run FILE.ovvr              a loop that ends where it began, held still
   d455_check run FILE.ovvr --line       a run that ends somewhere else
   d455_check run FILE.ovvr --still      a camera that never moved (d455_vio --still)
+  d455_check run FILE.ovvr [--line] --length 10
+                                        also the distance, against 10 m of tape: to the
+                                        end of a line, or to a stop on the way round a loop
 
 Prints what it measured, then every problem found. Exit status: 0 passed,
 1 failed, 2 bad usage. With sudo only the camera program stays root.
@@ -26,8 +29,10 @@ import subprocess
 import sys
 
 FPS, IMU_HZ = 30, 200
-TURN, MAX_SMEAR = 60, 5  # deg/s, px: a brisk turn by hand, and the blur worth warning about
+TURN, MAX_SMEAR = 60, 5  # deg/s, px: a brisk turn by hand, and the blur worth mentioning
+MIN_LIGHT = 60  # of 255: at half of auto-exposure's usual 120 or so, simulated loops got clearly worse
 STARTUP = 20  # s: a loop has left its mark by then
+MAX_SCALE = 0.05  # simulated 10 m lines came out within 2%; past this, calibrate before going on
 
 
 def read(stream, size):
@@ -117,10 +122,13 @@ def check_camera(stream):
         if exposure > 0:
             smear = math.radians(TURN) * focal.get(cam, 0) * exposure
             print(f"{name}: exposure {exposure * 1000:.1f} ms; a {TURN} deg/s turn smears the image {smear:.0f} px")
-            if light.get(cam):
-                print(f"{name}: brightness {light[cam][-1]:.0f} of 255")
-            if smear > MAX_SMEAR:
-                print("  note: too long for walking. Add light, or run d455_vio ... -- --max-exposure 8")
+            level = statistics.median(light[cam]) if light.get(cam) else None
+            if level is not None:
+                print(f"{name}: brightness {level:.0f} of 255")
+            if level is not None and level < MIN_LIGHT:
+                print("  note: dark, so expect poor tracking. Add light; if the exposure is capped, lift the cap")
+            elif smear > MAX_SMEAR:
+                print("  note: exposures this long mean a dim room. Add light if you can; a cap makes it worse")
     if imu:
         spin = statistics.fmean(math.hypot(*s[1:4]) for s in imu)
         gravity = statistics.fmean(math.hypot(*s[4:7]) for s in imu)
@@ -248,7 +256,17 @@ def on_the_mark(t, xyz, spells):
     return begin
 
 
-def check_run(stream, mode="loop"):
+def far_stop(t, xyz, spells):
+    """Where the camera was at rest farthest from the start, or None."""
+    stops = []
+    for low, high in spells:
+        inside = between(t, low, high)
+        if inside:
+            stops.append([statistics.median(xyz[i][k] for i in inside) for k in range(3)])
+    return max(stops, key=lambda p: math.dist(xyz[0], p), default=None)
+
+
+def check_run(stream, mode="loop", length=None):
     """Judge one result stream; return the problems found."""
     states, views, clean = read_run(stream)
     problems = [] if clean else ["the estimator did not finish cleanly; the result is incomplete"]
@@ -306,6 +324,22 @@ def check_run(stream, mode="loop"):
         print(f"{k * width:5.0f} s | {max(d for _, d in rows):9.2f} | {tracks:>6} | "
               f"{statistics.median(s[4] for s, _ in rows):14.0f} | {max(s[2] for s, _ in rows):.3f}")
 
+    if length:
+        if mode == "line":
+            last = [p for s, p in zip(t, xyz) if s >= t[-1] - 1]
+            far = [statistics.median(p[k] for p in last) for k in range(3)]
+        else:
+            far = far_stop(t, xyz, spells)
+        measured = math.dist(start, far) if far else 0.0
+        if measured < 0.3:
+            problems.append("no stop on the second mark; set the camera down on it for 2 s")
+        else:
+            error = measured / length - 1
+            print(f"start to second mark {measured:.2f} m, taped {length:.2f} m: "
+                  f"{100 * abs(error):.1f}% too {'long' if error > 0 else 'short'}")
+            if abs(error) > MAX_SCALE:
+                problems.append(f"distances are {100 * abs(error):.1f}% too {'long' if error > 0 else 'short'}")
+
     if max(steps) > 0.5:
         problems.append(f"no pose for {max(steps):.1f} s; tracking was interrupted")
     if speed > 4:
@@ -338,13 +372,17 @@ def main():
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--line", dest="mode", action="store_const", const="line")
     mode.add_argument("--still", dest="mode", action="store_const", const="still")
+    run.add_argument("--length", type=float, metavar="M", help="taped distance to the second mark, in metres")
     args = parser.parse_args()
+    if args.what == "run" and args.length is not None:
+        if args.mode == "still" or not 0 < args.length < math.inf:
+            parser.error("--length wants metres, for a loop or a --line")
     if args.what == "camera" and args.seconds < 6:
         parser.error("--seconds must be at least 6")
     try:
         if args.what == "run":
             with args.results.open("rb") as stream:
-                problems = check_run(stream, args.mode or "loop")
+                problems = check_run(stream, args.mode or "loop", args.length)
         elif args.stream:
             with args.stream.open("rb") as stream:
                 problems = check_camera(stream)

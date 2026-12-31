@@ -56,7 +56,7 @@ The macOS build on a real D455 (firmware 5.17.0.10), indoors at night.
   | | No cap | `--max-exposure 8` |
   | --- | ---: | ---: |
   | Exposure | 32.0 ms | 8.0 ms |
-  | Drift | 4.9 cm over 32 s | 1.0 cm over 15 s |
+  | Drift | 7 cm over 34 s | 1 cm over 15 s |
   | Tracks | about 119 | about 133 |
   | ZUPT disparity | about 0.1 px | about 0.45 px |
   | Brightness | not measured | 29 of 255 |
@@ -65,14 +65,43 @@ The macOS build on a real D455 (firmware 5.17.0.10), indoors at night.
 - **32 ms is nearly the whole frame time.** At this focal length a 60°/s turn
   smears it by 14 px. A resting camera does not show that; a walk would.
 - **The cap works, but the room was too dark for it.** The jitter rose about
-  fourfold, close to the 0.5 px where zero-velocity updates stop. Some frames
-  went over. More light is the fix, not a longer exposure.
+  fourfold, close to the 0.5 px where zero-velocity updates stop, and some frames
+  went over. The next section asks which of the two is worse on a walk.
 - **`d455_check` failed both runs for the shake.** The estimator starts on the
   first jolt, and the second shake ended over 8 s later. The checker looked for
   rest in the estimated position, with a time limit. It now looks in the
   images: tracked points stay put only when the camera does. Through the real
   estimator, a synthetic late shake then passes (1 to 2 cm) and a resting run
   without zero-velocity updates still fails (12.6 m).
+
+## Exposure in a dim room
+
+Is a blurred image worse than a dark one? `synth_d455` with three additions,
+which are not in its repository: the view averaged over the exposure, light
+collected in proportion to it, and noise that does not depend on it. The noise
+was set to match the desk runs above. At full light a resting camera jitters by
+0.12 px (measured: about 0.1), and at a quarter of it by 0.43 px (about 0.45),
+at brightness 33 (29).
+
+Four seeds each; medians with the range in brackets. The 20 m loop turns at up
+to 61°/s, the 10 m loop, walked at 1.6 m/s, at up to 157°/s.
+
+| Light, exposure | Brightness | 20 m loop, RMSE | 10 m loop, RMSE |
+| --- | ---: | ---: | ---: |
+| Good, 8 ms | 126 | 0.029 m (0.021 to 0.032) | 0.019 m (0.016 to 0.020) |
+| Good, 32 ms | 126 | 0.031 m (0.030 to 0.032) | not run |
+| Dim, 32 ms (no cap) | 126 | 0.037 m (0.029 to 0.158) | 0.052 m (0.029 to 0.066) |
+| Dim, capped at 16 ms | 63 | 0.060 m (0.044 to 0.191) | 0.046 m (0.028 to 0.184) |
+| Dim, capped at 8 ms | 32 | 0.136 m (0.090 to 2.567) | 0.099 m (0.041 to 0.371) |
+| Dim, capped at 4 ms | 16 | 0.328 m (0.204 to 0.467) | not run |
+
+- **In a dim room, do not cap the exposure.** 8 ms was two to four times worse
+  than the blur it avoids, and one of the four 20 m loops was off by metres. This
+  repo's first advice, `--max-exposure 8` indoors at night, was wrong.
+- **Blur alone cost little here:** 32 ms in good light was as good as 8 ms.
+- **Good light beats every setting**, and leaves auto-exposure short by itself.
+- The rendered room has strong texture at every scale, which survives blur better
+  than a plain wall would. A real walk has to confirm this.
 
 ## Starting up
 

@@ -8,20 +8,23 @@ been tried on a real D455. The evidence is in
 
 Steps 1 and 2 and two desk runs are done
 ([results](docs/findings.md#first-native-session-28-december-2026)). The loop is
-*not yet run*. Walk it in daylight with `-- --max-exposure 8`: indoors at night
-the exposure was 32 ms without the cap, and with it the image was dark (29 of 255).
+*not yet run*. Walk it in daylight and leave the exposure alone
+([why](docs/findings.md#exposure-in-a-dim-room)).
 
 1. Build: `./scripts/build-macos.sh`. Add `native/bin` to your `PATH`, or write
    it out as below.
 2. Set the camera down and check it: `sudo native/bin/d455_check camera`. Fix
-   anything it reports before recording.
-3. Record one 20 m loop back onto a taped mark. Hold still 3 s, shake, set
-   down, wait 1 s, then walk. Hold it on the mark for 3 s before Ctrl-C:
-   `sudo native/bin/d455_vio --record loop20_a.ovss --results loop20_a.ovvr --tum loop20_a.tum`
+   anything it reports before recording. Brightness should be over 60.
+3. Tape two marks and measure the straight line between them, say 5.50 m. Record
+   one 20 m loop from the first mark, past the second, and back:
+   `sudo native/bin/d455_vio --loop --length 5.50 --record loop20_a.ovss`
+   Hold still 3 s and shake until it says `TRACKING STARTED`. Set it on the first
+   mark, wait 2 s, and walk. Set it down on the second mark for 2 s on the way.
+   Set it back on the first mark, wait 3 s, and press Ctrl-C.
 4. Read the producer's messages. Expect `IR emitter off` and `frames stamped
    at mid-exposure`. The camera and IMU clocks should both read `Global Time`.
    Report any `warning:` line before walking further.
-5. Check the run: `native/bin/d455_check run loop20_a.ovvr`. Then check the
+5. It ends with PASS, or with what is wrong. Then check the
    recording before walking more. Run
    `native/bin/d455_vio --replay loop20_a.ovss --keep-config`, then
    `node tools/preflight.mjs loop20_a.ovss <config dir>/estimator_config.yaml`
