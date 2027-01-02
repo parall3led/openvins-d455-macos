@@ -52,6 +52,8 @@
 #
 # Exit status: 0 done, 1 the check failed, 2 bad usage, 3 the estimator never
 # started, 4 it failed on the way (a recording is still complete: --replay it).
+# When the camera gives no calibration, nothing is run and the status is the camera
+# program's own: 8 no camera plugged in within 30 s (wait longer: -- --wait N).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

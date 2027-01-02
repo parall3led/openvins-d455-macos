@@ -31,6 +31,7 @@
 #include <librealsense2/rs.hpp>
 
 #include "device_calib.h"
+#include "device_wait.h"
 #include "kalibr_chain.h"
 #include "timing.h"
 #include "utils/sensor_stream.h"
@@ -49,6 +50,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
 
 using ov_core::sensor_stream::SensorStreamWriter;
 using ov_core::sensor_stream::StreamCamera;
@@ -82,6 +87,7 @@ int main(int argc, char **argv) {
   size_t preview_every = 10;
   bool want_imu = true, want_video = true, raw_stamps = false;
   int seconds = 0;  // 0: until Ctrl-C
+  int wait_s = 30;  // for the camera to be plugged in; 0: until Ctrl-C
   double max_exposure_ms = 0; // 0: no cap, auto-exposure may use the whole frame time
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -108,6 +114,15 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "d455_ovss_producer: --seconds wants a positive number\n");
         return 2;
       }
+    } else if (a == "--wait" && i + 1 < argc) {
+      char *end = nullptr;
+      const char *text = argv[++i];
+      const long value = std::strtol(text, &end, 10);
+      if (end == text || *end || value < 0 || value > 86400) {
+        std::fprintf(stderr, "d455_ovss_producer: --wait wants seconds, 0 to 86400 (0: no limit)\n");
+        return 2;
+      }
+      wait_s = static_cast<int>(value);
     } else if (a == "--max-exposure" && i + 1 < argc) {
       char *end = nullptr;
       max_exposure_ms = std::strtod(argv[++i], &end);
@@ -133,6 +148,7 @@ int main(int argc, char **argv) {
                    "                   [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
                    "                   [--raw-timestamps] [--imu-only] [--seconds N] [--max-exposure MS]\n"
+                   "                   [--wait N]\n"
                    "\n"
                    "  --ir             IR-left (cam0) instead of color\n"
                    "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
@@ -144,6 +160,8 @@ int main(int argc, char **argv) {
                    "                   IMU frame from the device's calibration, then exit\n"
                    "  --imu-only       no camera: a long still capture for ovss-imu-cal\n"
                    "  --seconds N      stop by itself after N seconds\n"
+                   "  --wait N         give up when no camera is plugged in within N seconds\n"
+                   "                   (default 30; 0 waits until Ctrl-C)\n"
                    "  --max-exposure MS  longest exposure auto-exposure may use (IR only); it raises\n"
                    "                   the gain instead. Less blur, but noisier, and dark in a dim room\n"
                    "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
@@ -169,12 +187,47 @@ int main(int argc, char **argv) {
   }
 
   // --- 1. Grab the device (full info populated) -------------------------
+  // Exit status 8: no camera. 130: Ctrl-C before the stream began, which is not
+  // success, so that d455_vio does not go on without a calibration.
   rs2::context ctx;
   rs2::device dev;
   {
-    std::fprintf(stderr, "d455_ovss_producer: waiting for a RealSense device...\n");
-    rs2::device_hub hub(ctx);
-    dev = hub.wait_for_device();
+    std::string trouble; // why a camera that librealsense sees cannot be opened
+    bool told = false;
+    auto find = [&] {
+      try {
+        const auto list = ctx.query_devices();
+        for (uint32_t i = 0; i < list.size(); ++i) {
+          try {
+            dev = list[i];
+            return true;
+          } catch (const rs2::error &e) {
+            trouble = e.what();
+          }
+        }
+      } catch (const rs2::error &e) {
+        trouble = e.what();
+      }
+      if (!told)
+        std::fprintf(stderr, "d455_ovss_producer: %s. Waiting %s, Ctrl-C to stop\n",
+                     trouble.empty() ? "no RealSense camera yet; plug it in" : ("cannot open the camera: " + trouble).c_str(),
+                     wait_s > 0 ? (std::to_string(wait_s) + " s").c_str() : "for it");
+      told = true;
+      return false;
+    };
+    auto stopped = [] { return g_stop.load(); };
+    const d455::Wait result = d455::wait_until(find, stopped, std::chrono::seconds(wait_s));
+    if (result == d455::Wait::TimedOut) {
+      std::fprintf(stderr, "d455_ovss_producer: no RealSense camera after %d s. Check the cable and the USB 3 port, or "
+                           "wait longer with --wait N\n", wait_s);
+      if (!trouble.empty())
+        std::fprintf(stderr, "d455_ovss_producer: the last attempt to open one failed: %s\n", trouble.c_str());
+#ifdef __APPLE__
+      if (geteuid() != 0)
+        std::fprintf(stderr, "d455_ovss_producer: macOS gives the camera to root only; run it with sudo\n");
+#endif
+      return 8;
+    }
     for (int i = 0; i < 40 && !g_stop.load(); ++i) {
       try {
         if (dev.supports(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
@@ -188,6 +241,10 @@ int main(int argc, char **argv) {
       } catch (const rs2::error &) {
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    if (g_stop.load()) {
+      std::fprintf(stderr, "d455_ovss_producer: stopped before the camera was ready\n");
+      return 130;
     }
   }
 
