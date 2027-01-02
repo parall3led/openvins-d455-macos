@@ -57,12 +57,35 @@ Worth doing if step 2 does not settle, or to confirm its answer.
 2. Record ~90 s of slow motion through every axis in front of it with
    `d455_vio --stereo --record kalibr.ovss`. This also saves
    `kalibr.ovss.kalibr.yaml`, with the IMU in FRD axes.
-3. Convert the stream to a ROS 1 bag with `/cam0/image_raw`,
-   `/cam1/image_raw` and `/imu0`. *To do: a small `rosbags` script.*
-4. Run `kalibr_calibrate_imu_camera` with that bag, the target YAML, the
-   `kalibr_imu_chain.yaml` noise values and the saved chain. Drop the chain's
-   `%YAML:1.0` first line, which PyYAML rejects.
-5. Put `%YAML:1.0` back on the result and run `d455_vio --calib` with it.
+3. Convert the recording to a ROS 1 bag, `kalibr.bag`. It needs no ROS, and the
+   bag is as large as the recording, about 25 MB/s for two cameras:
+
+   ```bash
+   python3 -m pip install rosbags
+   python3 scripts/ovss_to_bag.py kalibr.ovss
+   ```
+
+4. Kalibr reads its files with PyYAML, which rejects the `%YAML:1.0` first line,
+   and wants the IMU values at the top level, not under `imu0:`. Drop that line
+   from the chain (`sed 1d kalibr.ovss.kalibr.yaml > cams.yaml`) and write
+   `imu.yaml` with the noise values of `kalibr_imu_chain.yaml`:
+
+   ```yaml
+   rostopic: /imu0
+   update_rate: 200.0
+   accelerometer_noise_density: 0.00207649074
+   accelerometer_random_walk: 0.00041327852
+   gyroscope_noise_density: 0.00020544166
+   gyroscope_random_walk: 0.00001110622
+   ```
+
+   Then, on a machine with Kalibr:
+   `kalibr_calibrate_imu_camera --bag kalibr.bag --cams cams.yaml --imu imu.yaml --target aprilgrid.yaml`
+5. Put `%YAML:1.0` back on top of `kalibr-camchain-imucam.yaml` and run
+   `d455_vio --calib` with it.
+
+*Not yet run:* the converter has only seen synthetic recordings. ROS's own
+`rosbag` package reads its bags back unchanged; Kalibr has not been tried on one.
 
 ## 4. Your unit's IMU noise
 
@@ -87,8 +110,8 @@ loops fine and made 10 m lines up to 29% short.
 
 - **Two cameras.** The fork forces stereo matching off
   (`enforce_stereo_guard`), so `--stereo` adds a second set of tracked
-  features, not depth from the 95 mm baseline. On the CI stream the two-camera
-  run never starts. Record one walk with `--stereo` and replay it both ways.
+  features, not depth from the 95 mm baseline. On the synthetic test stream the
+  two-camera run never starts. Record one walk with `--stereo` and replay it both ways.
 - **Dynamic initialization.** Untested here in a case where the static
   initializer does not fire first.
 - **ArUco anchors** (`use_aruco: true`). Untried.
