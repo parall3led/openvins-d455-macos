@@ -111,8 +111,8 @@ to 61°/s, the 10 m loop, walked at 1.6 m/s, at up to 157°/s.
 | IMU in FRD axes | starts late on wrong gravity, **1.2 m RMSE** | starts, 0.025 m RMSE |
 
 One run per cell. FRD axes alone are not enough, and the partial failure is
-the worse one because it produces a trajectory. CI replays a camera pitched
-10° to keep the gate open.
+the worse one because it produces a trajectory. `check.sh --live`
+replays a camera pitched 10° to keep the gate open.
 
 **Without the shake**, six 10 m loops at 0.5–1.2 m/s all started, but only
 after the walk had begun, so the first part was lost. An earlier rehearsal saw

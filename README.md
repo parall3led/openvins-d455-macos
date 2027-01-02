@@ -28,10 +28,12 @@ sudo native/bin/d455_vio          # D455 on USB 3; Ctrl-C to stop
 | `d455_ovss_producer/kalibr_chain.h`, `device_calib.h` | Kalibr `camchain-imucam` export from librealsense's intrinsics and extrinsics graph (`d455_ovss_producer --write-calib`), plus the IMU-axis relabeling (`--imu-frame frd`) |
 | `scripts/build-macos.sh` | Native build with Homebrew into `native/`. `--studio` adds zstudio, the live viewer, and its own camera bridge |
 | `d455_ovss_producer/d455_check` | Checks the camera at rest before a run, and the trajectory after one |
-| `scripts/check.sh` | Every check, on your own machine |
+| `scripts/ovss_to_bag.py` | Turns a recording into a ROS 1 bag for Kalibr, without ROS |
+| `scripts/check.sh`, `install-hook.sh` | Every check, on your own machine, and a hook that runs them before each push |
 | `scripts/upstream.sh`, `apply.sh` | The pinned OpenVINS revision, and the script that stages it with this repo's patch and producer |
 | `patches/0002-rs_d455-estimator-config-tuning.patch` | D455-specific tuning for the `rs_d455` estimator config (propagation window, gravity-tilt tolerances including the static-init gate an upright D455 needs, GPU flag) |
 | `docker/Dockerfile` | The same pipeline for a **Linux** host, with a non-root runtime user |
+| `supervisor/` | A C++ state machine that decides when a pose may be used, with fault-injection tests. **Not connected to anything yet**: no run uses it ([docs](docs/state_machine.md)) |
 | `docs/findings.md` | What the live trial and the synthetic runs showed, with numbers |
 | `NEXT_STEPS.md` | What to do next, in order |
 
@@ -79,10 +81,13 @@ docker run --rm -it --privileged -v /dev:/dev -v /tmp:/tmp openvins-d455 d455_vi
 ```bash
 ./scripts/check.sh           # everything that needs no camera
 ./scripts/check.sh --live    # also whole runs through sudo, with a recorded stream as the camera
+./scripts/check.sh --upstream   # also whether the patch still applies to the newest Tupi VINS
+./scripts/install-hook.sh    # once per clone: every push then runs check.sh first
 ```
 
-On a Mac this includes the native build and the calibration export against a
+On a Mac this includes the native build, and the camera program on a
 librealsense software device. On Linux it runs the rest and says what it left out.
+Nothing runs on GitHub by itself; the workflows are started by hand.
 
 ## Run
 
@@ -105,6 +110,9 @@ jolt (spread above `init_imu_thresh`, 1.5 m/s²) that follows a still spell.
 Without the shake it starts late, once your steps are bumpy enough, or not at
 all. If it never starts, `d455_vio` says so, gives the likely reason and exits
 with status 3.
+
+With no camera plugged in, the camera program waits 30 s and then gives up. To
+wait longer, add `-- --wait 300` (0: until Ctrl-C).
 
 Each run:
 

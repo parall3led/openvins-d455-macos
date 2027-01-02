@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs d455_vio live, with and without sudo, against a stand-in for the camera
-# program, and checks that only that program is root. Needs passwordless sudo
-# (CI) and UPSTREAM_DIR; run it as a normal user.
+# program, and checks that only that program is root. Needs UPSTREAM_DIR and a
+# password given to sudo beforehand (check.sh --live); run it as a normal user.
 set -euo pipefail
 vio="$(cd "$(dirname "${1:?path to d455_vio}")" && pwd)/$(basename "$1")"
 here="$(cd "$(dirname "$0")" && pwd)"

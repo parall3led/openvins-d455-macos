@@ -131,6 +131,15 @@ def test_a_camera_that_dies_is_reported(session):
     assert (session.dir / "walk.ovss").read_bytes() == STREAM
 
 
+def test_no_camera_stops_before_anything_is_written(session):
+    """What the camera program does after its wait for a camera (test_producer.py)."""
+    session.program("d455_ovss_producer", f'echo "$*" > "{session.dir}/camera"\necho "no RealSense camera after 30 s" >&2\nexit 8\n')
+    result = session("--loop", "--record", "walk.ovss", "--", "--wait", "300")
+    assert result.returncode == 8 and "no RealSense camera" in result.stderr
+    assert (session.dir / "camera").read_text() == "--imu-frame frd --ir --wait 300 --write-calib -\n"
+    assert not list(session.dir.glob("walk*")) and not list(session.dir.glob("d455_*"))
+
+
 def test_never_started(session):
     session.estimator(WAITING * 20, pose=False)
     result = session("--loop")
