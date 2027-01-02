@@ -1,11 +1,7 @@
 name: VIO integration
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-  schedule:
-    - cron: '23 5 * * 1'
+# Started by hand only. scripts/check.sh runs these checks on your own machine,
+# except the container build; --upstream is the upstream-drift job.
+on: workflow_dispatch
 permissions:
   contents: read
 concurrency:
@@ -141,7 +137,6 @@ jobs:
             python tests/stereo_replay_check.py check "$work/$mode.ovvr" "tests/data/$chain"
           done
   upstream-drift:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

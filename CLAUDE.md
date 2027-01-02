@@ -16,7 +16,11 @@ OpenVINS running live on a RealSense D455 on an Apple Silicon Mac, natively. Sta
 ```bash
 ./scripts/check.sh           # all of them; on a Mac that includes the build users run
 ./scripts/check.sh --live    # Mac only: also whole runs through sudo, with a stand-in for the camera
+./scripts/check.sh --upstream   # also whether the patch still applies to the newest Tupi VINS
+./scripts/install-hook.sh    # once per clone: every push then runs check.sh first
 ```
+
+Nothing runs on GitHub by itself: both workflows are started by hand.
 
 Needs Python 3.11+ and CMake. On Linux it says what it left out, and nothing there covers the Mac build.
 The launcher runs under macOS's bash 3.2 and BSD tools: no `mapfile`, `${x,,}`, `declare -A` or GNU-only flags.
