@@ -108,6 +108,26 @@ int main() {
   }
   CHECK(threw);
 
+  // Brown-Conrady is radtan, as long as k3 is zero; k3 is not dropped in silence.
+  auto brown = color;
+  brown.model = RS2_DISTORTION_BROWN_CONRADY;
+  auto lens = [&](int index, const rs2_intrinsics &intr) {
+    return camera_calib(rgb_module
+                            .add_video_stream({RS2_STREAM_COLOR, index, 4 + index, fixture::kWidth, fixture::kHeight,
+                                               fixture::kFps, 3, RS2_FORMAT_BGR8, intr})
+                            .as<rs2::video_stream_profile>());
+  };
+  threw = false;
+  try {
+    lens(1, brown);
+  } catch (const std::runtime_error &e) {
+    threw = std::string(e.what()).find("k3") != std::string::npos;
+  }
+  CHECK(threw);
+  brown.coeffs[4] = 0;
+  const CameraCalib radtan = lens(2, brown);
+  CHECK(!radtan.equidistant && radtan.dist[0] == brown.coeffs[0] && radtan.dist[3] == brown.coeffs[3]);
+
   // The written file round-trips through the same writer as the golden test.
   const std::string yaml = kalibr_imucam_yaml(collect_calibration({ir1, ir2}, gyro, ImuFrame::Frd), {"device test"});
   CHECK(yaml.find("cam1:\n  T_cam_imu:") != std::string::npos);

@@ -86,6 +86,7 @@ int main(int argc, char **argv) {
   std::string preview_path; // if set, every Nth frame written as PGM for a live viewer
   size_t preview_every = 10;
   bool want_imu = true, want_video = true, raw_stamps = false;
+  bool uncalibrated = false; // stream a camera whose distortion OVSS cannot describe
   int seconds = 0;  // 0: until Ctrl-C
   int wait_s = 30;  // for the camera to be plugged in; 0: until Ctrl-C
   double max_exposure_ms = 0; // 0: no cap, auto-exposure may use the whole frame time
@@ -132,6 +133,8 @@ int main(int argc, char **argv) {
       }
     } else if (a == "--raw-timestamps")
       raw_stamps = true;
+    else if (a == "--uncalibrated")
+      uncalibrated = true;
     else if (a == "--width" && i + 1 < argc)
       video_w = std::atoi(argv[++i]);
     else if (a == "--height" && i + 1 < argc)
@@ -148,7 +151,7 @@ int main(int argc, char **argv) {
                    "                   [--width W] [--height H] [--fps F]\n"
                    "                   [--preview PATH.pgm] [--preview-every N] [--write-calib FILE]\n"
                    "                   [--raw-timestamps] [--imu-only] [--seconds N] [--max-exposure MS]\n"
-                   "                   [--wait N]\n"
+                   "                   [--wait N] [--uncalibrated]\n"
                    "\n"
                    "  --ir             IR-left (cam0) instead of color\n"
                    "  --stereo         IR-left (cam0) + IR-right (cam1), hardware-synchronized\n"
@@ -165,7 +168,9 @@ int main(int argc, char **argv) {
                    "  --max-exposure MS  longest exposure auto-exposure may use (IR only); it raises\n"
                    "                   the gain instead. Less blur, but noisier, and dark in a dim room\n"
                    "  --raw-timestamps keep librealsense's start-of-readout frame stamps instead of\n"
-                   "                   moving them to mid-exposure (for comparison)\n");
+                   "                   moving them to mid-exposure (for comparison)\n"
+                   "  --uncalibrated   stream a camera whose distortion radtan cannot describe (the\n"
+                   "                   D455's color camera); its record then carries no distortion\n");
       return 0;
     } else {
       std::fprintf(stderr, "d455_ovss_producer: unknown option or missing value: %s (see --help)\n", a.c_str());
@@ -377,8 +382,9 @@ int main(int argc, char **argv) {
   }
 
   // --- 3. Emit header + camera record BEFORE opening sensors ------------
-  SensorStreamWriter writer(stdout);
-  std::mutex out_mu;
+  // OVSS holds the same two models as Kalibr, radtan and equidistant, so the
+  // record refuses what the calibration export refuses.
+  std::vector<StreamCamera> cameras;
   for (size_t k = 0; want_video && k < n_cams; ++k) {
     auto intr = video_profiles[k].get_intrinsics();
     StreamCamera c;
@@ -389,21 +395,32 @@ int main(int argc, char **argv) {
     c.fy = intr.fy;
     c.cx = intr.ppx;
     c.cy = intr.ppy;
-    c.distortion.assign(intr.coeffs, intr.coeffs + 5);
-    while (c.distortion.size() > 4 && c.distortion.back() == 0.0)
-      c.distortion.pop_back();
-    if (c.distortion.size() < 4)
-      c.distortion.resize(4, 0.0);
-    if (c.distortion.size() > 4)
-      c.distortion.resize(4);
-    c.model = (intr.model == RS2_DISTORTION_KANNALA_BRANDT4) ? StreamModel::Equidistant : StreamModel::Radtan;
+    try {
+      const d455::CameraCalib calib = d455::camera_calib(video_profiles[k]);
+      c.distortion.assign(calib.dist, calib.dist + 4);
+      c.model = calib.equidistant ? StreamModel::Equidistant : StreamModel::Radtan;
+    } catch (const std::runtime_error &e) {
+      if (!uncalibrated) {
+        std::fprintf(stderr, "d455_ovss_producer: %s\n", e.what());
+        std::fprintf(stderr, "d455_ovss_producer: or stream it with --uncalibrated, which leaves the distortion out\n");
+        return 7;
+      }
+      std::fprintf(stderr, "d455_ovss_producer: warning: %s\n", e.what());
+      std::fprintf(stderr, "d455_ovss_producer: warning: %s is streamed without distortion terms; use a calibration of "
+                           "your own\n", cam_names[k]);
+    }
     c.readout_s = 0.0;
     c.name = cam_names[k];
+    cameras.push_back(c);
+  }
+  SensorStreamWriter writer(stdout);
+  std::mutex out_mu;
+  for (const StreamCamera &c : cameras) {
     writer.camera(c);
     std::fflush(stdout);
-    std::fprintf(stderr, "d455_ovss_producer: emitted camera %zu %s (%dx%d fx=%.1f fy=%.1f model=%s)\n", k,
-                 cam_names[k], c.width, c.height, c.fx, c.fy,
-                 c.model == StreamModel::Equidistant ? "equidistant" : "radtan");
+    std::fprintf(stderr, "d455_ovss_producer: emitted camera %u %s (%dx%d fx=%.1f fy=%.1f model=%s)\n", c.cam,
+                 c.name.c_str(), c.width, c.height, c.fx, c.fy,
+                 c.distortion.empty() ? "unknown" : c.model == StreamModel::Equidistant ? "equidistant" : "radtan");
   }
 
   // --- 4. Open sensors with their own callbacks -------------------------

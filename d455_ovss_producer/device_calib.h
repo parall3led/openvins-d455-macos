@@ -20,8 +20,9 @@
 
 namespace d455 {
 
-/// Pinhole intrinsics in Kalibr terms. Throws when librealsense's model has no
-/// exact radtan/equidistant equivalent instead of writing a wrong one.
+/// Pinhole intrinsics in Kalibr terms, for the Kalibr chain and for the OVSS
+/// camera record. Throws when librealsense's model has no exact radtan or
+/// equidistant equivalent instead of writing a wrong one.
 inline CameraCalib camera_calib(const rs2::video_stream_profile &profile) {
   const rs2_intrinsics in = profile.get_intrinsics();
   CameraCalib c;
@@ -40,7 +41,7 @@ inline CameraCalib camera_calib(const rs2::video_stream_profile &profile) {
   case RS2_DISTORTION_NONE:
   case RS2_DISTORTION_BROWN_CONRADY:
     if (in.coeffs[4] != 0.0f)
-      throw std::runtime_error(what + " with k3 != 0; Kalibr radtan holds k1 k2 p1 p2 only");
+      throw std::runtime_error(what + " with k3 != 0; radtan holds k1 k2 p1 p2 only");
     for (int i = 0; i < 4; ++i)
       c.dist[i] = in.coeffs[i];
     break;
@@ -53,7 +54,7 @@ inline CameraCalib camera_calib(const rs2::video_stream_profile &profile) {
     // Inverse Brown-Conrady (D455 color) maps distorted -> undistorted; the
     // same coefficients are NOT a radtan model. Rectified streams are fine.
     if (!all_zero)
-      throw std::runtime_error(what + " with non-zero coefficients, which has no Kalibr equivalent; "
+      throw std::runtime_error(what + " with non-zero coefficients, which is not a radtan model; "
                                       "stream infrared (--ir or --stereo) or calibrate with Kalibr");
   }
   return c;
